@@ -66,6 +66,11 @@ impl Paths {
         self.tokens_dir().join(format!("{account}.json"))
     }
 
+    /// Spotify OAuth 토큰 파일.
+    pub fn spotify_token(&self) -> PathBuf {
+        self.tokens_dir().join("spotify.json")
+    }
+
     /// 데이터 디렉터리.
     pub fn data_dir(&self) -> PathBuf {
         self.root.join("data")
@@ -265,5 +270,15 @@ mod tests {
     fn paths_fall_back_to_config_home() {
         let paths = Paths::discover_from(|_| None).expect("경로 탐색 실패");
         assert!(paths.root().ends_with(".config/subscription-toolkit"));
+    }
+
+    #[test]
+    fn spotify_token_path_lives_in_tokens_dir() {
+        let dir = tempfile::tempdir().expect("임시 디렉터리 생성 실패");
+        let paths = Paths::with_root(dir.path());
+        assert_eq!(
+            paths.spotify_token(),
+            dir.path().join("tokens").join("spotify.json")
+        );
     }
 }
