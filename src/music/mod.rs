@@ -6,6 +6,7 @@ pub mod decide;
 pub mod model;
 pub mod normalize;
 pub mod plan;
+pub mod push_spotify;
 pub mod push_ytmusic;
 pub mod score;
 pub mod store;
@@ -24,6 +25,7 @@ pub use plan::{
     MusicTypeCounts, PlannedPlaylist, TargetLibraryState, build_music_plan,
     music_created_playlists, music_like_key, music_playlist_item_key, music_playlist_key,
 };
+pub use push_spotify::{SpotifyPushOptions, fetch_spotify_target_state, push_to_spotify};
 pub use push_ytmusic::{YtMusicPushOptions, fetch_ytmusic_target_state, push_to_ytmusic};
 pub use score::{
     CandidateScore, ScoredCandidate, WEIGHT_ALBUM, WEIGHT_ARTIST, WEIGHT_DURATION, WEIGHT_TITLE,
