@@ -34,7 +34,7 @@
 | --- | --- | --- | --- |
 | T0 | 외부 사실 확인과 스펙 보정 | - | 완료 |
 | T1 | 곡 모델·정규화·점수·판정(순수 로직)과 골든 픽스처 | T0 | 완료 |
-| T2 | Spotify 인증(PKCE)과 토큰 저장 | T0 | 대기 |
+| T2 | Spotify 인증(PKCE)과 토큰 저장 | T0 | 완료 |
 | T3 | Spotify 클라이언트(읽기·검색·쓰기)와 오류 매핑 | T2 | 대기 |
 | T4 | Spotify 내보내기 파일 파서 | T1 | 대기 |
 | T5 | 브라우저 YouTube Music 읽기·검색 | T0, T1 | 대기 |
@@ -63,8 +63,8 @@
 
 - 할 일: `stk music auth login|status|logout`. 기존 루프백·PKCE·브라우저 열기 코드를 재사용한다. `tokens/spotify.json`(0600), 만료 전 자동 갱신.
 - 완료 조건: 수용 기준 2. state 불일치·거부·refresh token 없음·갱신 실패를 테스트한다. 기존 `tests/auth.rs`가 그대로 통과한다.
-- 검증 근거: (완료 시 기록)
-- 남은 쟁점: 리다이렉트 URI 규칙은 T0 결과를 따른다.
+- 검증 근거: rebase 후 `../stk-wt-spotify-auth`에서 `./build.sh test --platform macos` 통과(`lint`, `unit` 84[+4], `integration` 124[`spotify_auth` 13, `auth` 8, `music_match` 1], `doc` 0, 실패 0). `src/auth/spotify.rs`에서 `unwrap`/`expect`/`panic!` 테스트 외 0건, `localhost`·`client_secret` 전송 없음 확인.
+- 남은 쟁점: `stk music auth login|status|logout` CLI 라우팅은 T6에서 함께 배선한다. 실제 Spotify 앱 종단간 로그인은 T11에서 확인한다.
 
 ### T3. Spotify 클라이언트와 오류 매핑
 
