@@ -8,6 +8,7 @@ pub mod normalize;
 pub mod plan;
 pub mod push_spotify;
 pub mod push_ytmusic;
+pub mod push_ytmusic_browser;
 pub mod score;
 pub mod status;
 pub mod store;
@@ -28,6 +29,10 @@ pub use plan::{
 };
 pub use push_spotify::{SpotifyPushOptions, fetch_spotify_target_state, push_to_spotify};
 pub use push_ytmusic::{YtMusicPushOptions, fetch_ytmusic_target_state, push_to_ytmusic};
+pub use push_ytmusic_browser::{
+    BrowserWriteError, YtMusicBrowserPushOptions, YtMusicBrowserWriter, push_to_ytmusic_browser,
+    target_state_from_snapshot,
+};
 pub use score::{
     CandidateScore, ScoredCandidate, WEIGHT_ALBUM, WEIGHT_ARTIST, WEIGHT_DURATION, WEIGHT_TITLE,
     score_candidate, score_candidates,
