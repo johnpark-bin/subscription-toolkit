@@ -10,16 +10,29 @@ env:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux
+          - os: macos-latest
+            platform: macos
+          - os: windows-latest
+            platform: windows
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      # rust-toolchain.toml과 같은 버전. 빌드 진입점은 이 버전이 설치돼 있어야 하고 자동 설치하지 않는다.
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.100.1
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - name: 포맷 검사
-        run: cargo fmt --all -- --check
-      - name: 린트
-        run: cargo clippy --all-targets --all-features -- -D warnings
-      - name: 테스트
-        run: cargo test --all-features
+      - name: 전체 회귀 테스트(lint, unit, integration, doc)
+        if: matrix.platform != 'windows'
+        run: ./build.sh test --platform ${{ matrix.platform }}
+      - name: 전체 회귀 테스트(lint, unit, integration, doc)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: .\build.ps1 test --platform windows
