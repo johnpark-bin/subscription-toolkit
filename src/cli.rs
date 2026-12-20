@@ -2334,9 +2334,8 @@ async fn music_command(
                     crate::music::fetch_ytmusic_target_state(api.as_ref()).await?
                 }
                 crate::music::Service::Spotify => {
-                    return Err(AppError::Config(
-                        "Spotify 대상 plan은 다음 작업(T8)에서 연결됩니다.".to_string(),
-                    ));
+                    let api = build_spotify_client(paths)?;
+                    crate::music::fetch_spotify_target_state(&api).await?
                 }
             };
             let plan = crate::music::build_music_plan(
@@ -2441,9 +2440,32 @@ async fn music_command(
                     crate::music::push_to_ytmusic(paths, api.as_ref(), &plan, &options, now).await?
                 }
                 crate::music::Service::Spotify => {
-                    return Err(AppError::Config(
-                        "Spotify 대상 push는 다음 작업(T8)에서 연결됩니다.".to_string(),
-                    ));
+                    let api = build_spotify_client(paths)?;
+                    let target_state = crate::music::fetch_spotify_target_state(&api).await?;
+                    let plan = crate::music::build_music_plan(
+                        &source,
+                        to_svc,
+                        &target_state,
+                        &pairs,
+                        &review,
+                        &journal,
+                        &sync_types,
+                        &playlist,
+                    );
+                    if !dry_run && plan.total_writes() > 0 {
+                        let prompt = format!(
+                            "Spotify에 좋아요 {}곡, 플레이리스트 {}개, 항목 {}곡을 추가합니다.",
+                            plan.likes_to_add.len(),
+                            plan.playlists_to_create(),
+                            plan.items_to_add()
+                        );
+                        if !confirm(&prompt, yes)? {
+                            eprintln!("취소했습니다.");
+                            return Ok(0);
+                        }
+                    }
+                    let options = crate::music::SpotifyPushOptions { limit, dry_run };
+                    crate::music::push_to_spotify(paths, &api, &plan, &options, now).await?
                 }
             };
             if json {
