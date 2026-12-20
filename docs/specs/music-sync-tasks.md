@@ -36,7 +36,7 @@
 | T1 | 곡 모델·정규화·점수·판정(순수 로직)과 골든 픽스처 | T0 | 완료 |
 | T2 | Spotify 인증(PKCE)과 토큰 저장 | T0 | 완료 |
 | T3 | Spotify 클라이언트(읽기·검색·쓰기)와 오류 매핑 | T2 | 대기 |
-| T4 | Spotify 내보내기 파일 파서 | T1 | 대기 |
+| T4 | Spotify 내보내기 파일 파서 | T1 | 완료 |
 | T5 | 브라우저 YouTube Music 읽기·검색 | T0, T1 | 대기 |
 | T6 | 저장소(스냅샷·쌍·검토)와 `pull`·`match`·`review` 명령 | T1, T3, T4, T5 | 대기 |
 | T7 | `plan`·`push --to ytmusic`(YouTube API, journal·쿼터) | T6 | 대기 |
@@ -77,8 +77,8 @@
 
 - 할 일: 디렉터리 또는 zip에서 좋아요 곡과 플레이리스트를 읽어 T1의 곡 모델로 바꾼다. 기존 `zip` 의존성과 `history` 모듈의 Takeout 읽기 방식을 참고한다.
 - 완료 조건: `tests/fixtures/spotify/`의 가공 픽스처(개인정보 없음)로 정상·빈 파일·알 수 없는 필드·URI 없는 항목을 검증한다. 수용 기준 3의 `--export` 부분.
-- 검증 근거: (완료 시 기록)
-- 남은 쟁점: 실제 내보내기 구조는 T0에서 확인한다. 확인하지 못했으면 사용자에게 실제 파일 구조(값은 가린 것)를 요청한다.
+- 검증 근거: `tests/spotify_export.rs` 4건 통과(디렉터리·ZIP 동일 결과, 중복 좋아요 제거, episode/localTrack/URI 누락 `unsupported` 집계, 빈 파일·누락 경로·잘못된 JSON 오류, 결정적 플레이리스트 ID). `./build.sh test --platform macos` 병합 전 재확인.
+- 남은 쟁점: 실제 Spotify 계정 내보내기 ZIP 원본과의 필드 차이는 T11에서 확인한다.
 
 ### T5. 브라우저 YouTube Music 읽기·검색
 
