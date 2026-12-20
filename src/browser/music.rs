@@ -154,6 +154,10 @@ fn ytmusic_request_js(endpoint: &str, body_expr: &str) -> String {
     'x-youtube-client-name': String(clientName),
     'x-youtube-client-version': String(client.clientVersion || ''),
   };
+  const sessionIndex = cfg.get('SESSION_INDEX');
+  if (sessionIndex !== undefined && sessionIndex !== null) {
+    headers['x-goog-authuser'] = String(sessionIndex);
+  }
   if (sapisid) {
     const ts = Math.floor(Date.now() / 1000);
     headers.authorization = 'SAPISIDHASH ' + ts + '_' + await sha1(ts + ' ' + sapisid + ' ' + origin);
@@ -1102,6 +1106,8 @@ mod tests {
         assert!(search.contains("https://music.youtube.com"));
         assert!(search.contains("/youtubei/v1/search"));
         assert!(search.contains("SAPISIDHASH"));
+        assert!(search.contains("x-goog-authuser"));
+        assert!(search.contains("SESSION_INDEX"));
         assert!(search.contains("INNERTUBE_API_KEY"));
         assert!(search.contains("INNERTUBE_CONTEXT"));
         assert!(search.contains("아이유 밤편지"));
