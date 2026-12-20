@@ -1,0 +1,312 @@
+[
+  {
+    "name": "exact_match",
+    "source": {
+      "key": "spotify:1001exact",
+      "title": "Blue Horizon",
+      "artists": ["Dawn Chorus"],
+      "album": "Morning Light",
+      "duration_ms": 215000,
+      "kind": "song"
+    },
+    "candidates": [
+      {
+        "key": "ytmusic:exactVid001",
+        "title": "Blue Horizon",
+        "artists": ["Dawn Chorus"],
+        "album": "Morning Light",
+        "duration_ms": 214000,
+        "kind": "song"
+      },
+      {
+        "key": "ytmusic:otherVid002",
+        "title": "Blue Skies",
+        "artists": ["Someone Else"],
+        "album": "Evening",
+        "duration_ms": 190000,
+        "kind": "song"
+      }
+    ],
+    "expected_decision": "auto_matched",
+    "expected_top_key": "ytmusic:exactVid001"
+  },
+  {
+    "name": "remastered_variant",
+    "source": {
+      "key": "spotify:1002remaster",
+      "title": "Night Drive",
+      "artists": ["Retro Wave"],
+      "album": "Neon City",
+      "duration_ms": 240000,
+      "kind": "song"
+    },
+    "candidates": [
+      {
+        "key": "ytmusic:remaster001",
+        "title": "Night Drive - Remastered 2011",
+        "artists": ["Retro Wave"],
+        "album": "Neon City (Deluxe Edition)",
+        "duration_ms": 241000,
+        "kind": "song"
+      }
+    ],
+    "expected_decision": "auto_matched",
+    "expected_top_key": "ytmusic:remaster001"
+  },
+  {
+    "name": "feat_notation_difference",
+    "source": {
+      "key": "spotify:1003feat",
+      "title": "Starlight (feat. Luna)",
+      "artists": ["Solaris"],
+      "album": "Orbit",
+      "duration_ms": 198000,
+      "kind": "song"
+    },
+    "candidates": [
+      {
+        "key": "ytmusic:featVid0001",
+        "title": "Starlight",
+        "artists": ["Solaris", "Luna"],
+        "album": "Orbit",
+        "duration_ms": 198500,
+        "kind": "song"
+      }
+    ],
+    "expected_decision": "auto_matched",
+    "expected_top_key": "ytmusic:featVid0001"
+  },
+  {
+    "name": "live_vs_studio_never_auto",
+    "source": {
+      "key": "spotify:1004live",
+      "title": "Anthem",
+      "artists": ["The Echoes"],
+      "album": "First Album",
+      "duration_ms": 210000,
+      "kind": "song"
+    },
+    "candidates": [
+      {
+        "key": "ytmusic:liveVid0001",
+        "title": "Anthem (Live at Wembley)",
+        "artists": ["The Echoes"],
+        "album": "First Album",
+        "duration_ms": 212000,
+        "kind": "song"
+      }
+    ],
+    "expected_decision": "review",
+    "expected_top_key": "ytmusic:liveVid0001"
+  },
+  {
+    "name": "remix_vs_original_never_auto",
+    "source": {
+      "key": "spotify:1005remix",
+      "title": "Pulse",
+      "artists": ["Synth Lab"],
+      "album": "Signals",
+      "duration_ms": 185000,
+      "kind": "song"
+    },
+    "candidates": [
+      {
+        "key": "ytmusic:remixVid001",
+        "title": "Pulse - Club Remix",
+        "artists": ["Synth Lab"],
+        "album": "Signals",
+        "duration_ms": 186000,
+        "kind": "song"
+      }
+    ],
+    "expected_decision": "review",
+    "expected_top_key": "ytmusic:remixVid001"
+  },
+  {
+    "name": "cover_and_karaoke_never_auto",
+    "source": {
+      "key": "spotify:1006cover",
+      "title": "Paper Planes",
+      "artists": ["Orig Band"],
+      "album": "Flight",
+      "duration_ms": 200000,
+      "kind": "song"
+    },
+    "candidates": [
+      {
+        "key": "ytmusic:coverVid001",
+        "title": "Paper Planes (Acoustic Cover)",
+        "artists": ["Orig Band"],
+        "album": "Flight",
+        "duration_ms": 200000,
+        "kind": "song"
+      },
+      {
+        "key": "ytmusic:karaoke0001",
+        "title": "Paper Planes (Karaoke Version)",
+        "artists": ["Orig Band"],
+        "album": "Flight",
+        "duration_ms": 200000,
+        "kind": "song"
+      }
+    ],
+    "expected_decision": "review",
+    "expected_top_key": "ytmusic:coverVid001"
+  },
+  {
+    "name": "same_title_different_artist",
+    "source": {
+      "key": "spotify:1007diffart",
+      "title": "Home",
+      "artists": ["Artist Alpha"],
+      "album": "Places",
+      "duration_ms": 220000,
+      "kind": "song"
+    },
+    "candidates": [
+      {
+        "key": "ytmusic:diffArt0001",
+        "title": "Home",
+        "artists": ["Artist Omega"],
+        "album": "Journey",
+        "duration_ms": 221000,
+        "kind": "song"
+      }
+    ],
+    "expected_decision": "review",
+    "expected_top_key": "ytmusic:diffArt0001"
+  },
+  {
+    "name": "video_title_format_artist_dash_title",
+    "source": {
+      "key": "spotify:1008video",
+      "title": "Midnight Rain",
+      "artists": ["Silver Moon"],
+      "album": "Nocturne",
+      "duration_ms": 205000,
+      "kind": "song"
+    },
+    "candidates": [
+      {
+        "key": "ytmusic:videoVid001",
+        "title": "Silver Moon - Midnight Rain (Official Video)",
+        "artists": ["Silver MoonVEVO"],
+        "duration_ms": 206000,
+        "kind": "video"
+      }
+    ],
+    "expected_decision": "auto_matched",
+    "expected_top_key": "ytmusic:videoVid001"
+  },
+  {
+    "name": "topic_channel_suffix",
+    "source": {
+      "key": "spotify:1009topic",
+      "title": "Glass Harbor",
+      "artists": ["Coastal Drift"],
+      "album": "Tides",
+      "duration_ms": 232000,
+      "kind": "song"
+    },
+    "candidates": [
+      {
+        "key": "ytmusic:topicVid001",
+        "title": "Glass Harbor",
+        "artists": ["Coastal Drift - Topic"],
+        "album": "Tides",
+        "duration_ms": 233000,
+        "kind": "song"
+      }
+    ],
+    "expected_decision": "auto_matched",
+    "expected_top_key": "ytmusic:topicVid001"
+  },
+  {
+    "name": "korean_romanized_artist_goes_to_review",
+    "source": {
+      "key": "spotify:1010koen",
+      "title": "밤편지",
+      "artists": ["아이유"],
+      "album": "Palette",
+      "duration_ms": 253000,
+      "kind": "song"
+    },
+    "candidates": [
+      {
+        "key": "ytmusic:koenVid0001",
+        "title": "밤편지",
+        "artists": ["IU"],
+        "album": "Palette",
+        "duration_ms": 253000,
+        "kind": "song"
+      }
+    ],
+    "expected_decision": "review",
+    "expected_top_key": "ytmusic:koenVid0001"
+  },
+  {
+    "name": "missing_duration_from_export_auto_matches",
+    "source": {
+      "key": "spotify:1011nodur",
+      "title": "Golden Hour",
+      "artists": ["Sunset Trio"],
+      "album": "Warmth",
+      "kind": "song"
+    },
+    "candidates": [
+      {
+        "key": "ytmusic:nodurVid001",
+        "title": "Golden Hour",
+        "artists": ["Sunset Trio"],
+        "album": "Warmth",
+        "duration_ms": 195000,
+        "kind": "song"
+      }
+    ],
+    "expected_decision": "auto_matched",
+    "expected_top_key": "ytmusic:nodurVid001"
+  },
+  {
+    "name": "no_candidates_unmatched",
+    "source": {
+      "key": "spotify:1012empty",
+      "title": "Obscure Track",
+      "artists": ["Nobody"],
+      "kind": "song"
+    },
+    "candidates": [],
+    "expected_decision": "unmatched",
+    "expected_top_key": null
+  },
+  {
+    "name": "close_tie_goes_to_review",
+    "source": {
+      "key": "spotify:1013tie",
+      "title": "Echo",
+      "artists": ["Mirror"],
+      "album": "Sound",
+      "duration_ms": 200000,
+      "kind": "song"
+    },
+    "candidates": [
+      {
+        "key": "ytmusic:tieVid00001",
+        "title": "Echo",
+        "artists": ["Mirror"],
+        "album": "Sound",
+        "duration_ms": 200000,
+        "kind": "song"
+      },
+      {
+        "key": "ytmusic:tieVid00002",
+        "title": "Echo",
+        "artists": ["Mirror"],
+        "album": "Sound",
+        "duration_ms": 201000,
+        "kind": "song"
+      }
+    ],
+    "expected_decision": "review",
+    "expected_top_key": "ytmusic:tieVid00001"
+  }
+]
