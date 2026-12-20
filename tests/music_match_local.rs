@@ -1,0 +1,136 @@
+//! 대상 라이브러리 스냅샷을 이용한 사전 매칭(`match --to`) 테스트.
+//!
+//! 이미 대상 라이브러리에 있는 곡은 원격 검색 없이 자동 확정하고, 없는 곡만
+//! 검색한다. 또한 검색 결과와 로컬 후보를 합쳐 판정한다.
+
+use async_trait::async_trait;
+use chrono::{TimeZone, Utc};
+use subscription_toolkit::music::{
+    LibrarySnapshot, Service, Track, TrackKey, TrackKind, TrackSearcher, load_music_snapshot,
+    load_pairs, match_tracks, save_music_snapshot,
+};
+use subscription_toolkit::paths::Paths;
+
+fn now() -> chrono::DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 12, 20, 4, 0, 0)
+        .single()
+        .expect("시각")
+}
+
+fn track(service: Service, id: &str, title: &str) -> Track {
+    let key = match service {
+        Service::Spotify => TrackKey::spotify(id).expect("키"),
+        Service::YtMusic => TrackKey::ytmusic(id).expect("키"),
+    };
+    Track {
+        key,
+        title: title.into(),
+        artists: vec!["Dawn Chorus".into()],
+        album: Some("Morning Light".into()),
+        duration_ms: Some(215_000),
+        isrc: None,
+        kind: TrackKind::Song,
+        added_at: None,
+    }
+}
+
+struct RecordingSearcher {
+    results: Vec<Track>,
+    queries: Vec<String>,
+}
+
+#[async_trait]
+impl TrackSearcher for RecordingSearcher {
+    async fn search(
+        &mut self,
+        query: &str,
+    ) -> Result<Vec<Track>, subscription_toolkit::error::AppError> {
+        self.queries.push(query.to_string());
+        if query.to_lowercase().contains("midnight") {
+            Ok(self.results.clone())
+        } else {
+            Ok(Vec::new())
+        }
+    }
+}
+
+#[tokio::test]
+async fn match_prefers_existing_target_library_then_searches_only_missing() {
+    let dir = tempfile::tempdir().expect("임시 디렉터리");
+    let paths = Paths::with_root(dir.path());
+    let now = now();
+
+    let source = LibrarySnapshot {
+        service: Service::Spotify,
+        fetched_at: now,
+        likes: vec![
+            track(Service::Spotify, "spLocal", "Blue Horizon"),
+            track(Service::Spotify, "spRemote", "Midnight Rain"),
+            track(Service::Spotify, "spMissing", "Unknown Song"),
+        ],
+        playlists: vec![],
+        unsupported_count: 0,
+        skipped_playlists: vec![],
+    };
+    save_music_snapshot(&paths, &source).expect("원본 스냅샷 저장");
+
+    let target = LibrarySnapshot {
+        service: Service::YtMusic,
+        fetched_at: now,
+        likes: vec![track(Service::YtMusic, "ytLocal", "Blue Horizon")],
+        playlists: vec![],
+        unsupported_count: 0,
+        skipped_playlists: vec![],
+    };
+    save_music_snapshot(&paths, &target).expect("대상 스냅샷 저장");
+
+    let mut searcher = RecordingSearcher {
+        results: vec![track(Service::YtMusic, "ytRemote", "Midnight Rain")],
+        queries: vec![],
+    };
+    let summary = match_tracks(&paths, Service::YtMusic, &mut searcher, None, now)
+        .await
+        .expect("매칭");
+
+    // Blue Horizon은 대상 라이브러리에서 바로 확정되어 검색하지 않는다.
+    assert_eq!(summary.local_matched, 1);
+    // 나머지 두 곡은 검색한다(Unknown Song은 결과가 없어 unmatched).
+    assert_eq!(summary.searched, 2);
+    assert_eq!(summary.auto_matched, 2);
+    assert_eq!(summary.unmatched, 1);
+    assert_eq!(summary.remaining, 0);
+    // 로컬 확정 곡은 검색하지 않고, 매칭 없는 곡은 최대 2회 검색한다.
+    assert_eq!(searcher.queries.len(), 3, "로컬 확정 곡은 검색하지 않는다");
+    assert!(
+        searcher
+            .queries
+            .iter()
+            .all(|q| !q.to_lowercase().contains("blue horizon"))
+    );
+
+    let pairs = load_pairs(&paths).expect("쌍");
+    assert_eq!(pairs.pairs.len(), 2);
+    assert!(
+        pairs
+            .pairs
+            .iter()
+            .any(|p| p.spotify.id() == "spLocal" && p.ytmusic.id() == "ytLocal")
+    );
+    assert!(
+        pairs
+            .pairs
+            .iter()
+            .any(|p| p.spotify.id() == "spRemote" && p.ytmusic.id() == "ytRemote")
+    );
+
+    // 재실행 시 남은 곡이 없어 검색 0건.
+    searcher.queries.clear();
+    let second = match_tracks(&paths, Service::YtMusic, &mut searcher, None, now)
+        .await
+        .expect("재실행");
+    assert_eq!(second.searched, 0);
+    assert_eq!(second.local_matched, 0);
+    assert_eq!(second.already_paired, 2);
+    assert!(searcher.queries.is_empty());
+    let _ = load_music_snapshot(&paths, Service::Spotify, now).expect("조회");
+}
