@@ -20,7 +20,7 @@
 
 ## 3. 기술 스택
 
-- Rust 2024 edition, 툴체인 1.96.1 고정(`rust-toolchain.toml`).
+- Rust 2024 edition, 툴체인 1.100.1 고정(`rust-toolchain.toml`), 최소 지원 버전 `rust-version` 1.96(`Cargo.toml`).
 - 비동기 런타임 tokio, HTTP reqwest(rustls), CLI clap derive, CDP는 `tokio-tungstenite`.
 - `#![forbid(unsafe_code)]`(`src/lib.rs`).
 - 새 의존성은 (1) 표준/기존 의존성으로 해결 불가 (2) 유지보수 활발 (3) 라이선스 허용을 확인하고, 커밋 본문에 이유를 적는다.

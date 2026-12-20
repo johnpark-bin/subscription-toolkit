@@ -6,7 +6,7 @@
 
 ## 요구 사항
 
-- Rust 1.96.1 이상(2024 edition)
+- Rust 툴체인 1.100.1(`rust-toolchain.toml` 고정, rustup 사용 시 이 버전이 설치돼 있어야 함). rustup 없이 쓰면 `Cargo.toml`의 `rust-version`(1.96) 이상
 - Google Cloud 프로젝트의 OAuth 데스크톱 클라이언트(`youtube.force-ssl` 스코프)
 - 원본/대상 두 계정 각각의 YouTube 채널
 - Google Takeout 시청기록(선택, `history` 명령에만 필요)
