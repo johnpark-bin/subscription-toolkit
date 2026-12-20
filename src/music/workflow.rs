@@ -3,7 +3,7 @@
 //! 네트워크·브라우저 호출은 trait([`SpotifyApi`], [`TrackSearcher`]) 뒤에 두어
 //! 테스트에서 가짜 구현으로 결정적으로 검증할 수 있게 한다.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 
 use async_trait::async_trait;
@@ -14,7 +14,7 @@ use crate::browser::music::YtMusicReader;
 use crate::error::AppError;
 use crate::music::decide::{Decision, decide};
 use crate::music::model::{LibrarySnapshot, Service, Track, TrackKey};
-use crate::music::normalize::search_queries;
+use crate::music::normalize::{normalize_track, search_queries};
 use crate::music::store::{
     DecidedBy, MUSIC_SCHEMA_VERSION, ReviewItem, ReviewState, load_music_snapshot, load_pairs,
     load_review, save_music_snapshot, save_pairs, save_review,
@@ -148,6 +148,8 @@ pub struct MatchSummary {
     pub to: Service,
     /// 이번 실행에서 검색한 곡 수.
     pub searched: usize,
+    /// 대상 라이브러리 스냅샷만으로 자동 확정한 곡 수.
+    pub local_matched: usize,
     /// 자동 확정된 곡 수.
     pub auto_matched: usize,
     /// 검토 대기로 들어간 곡 수.
@@ -176,6 +178,10 @@ pub async fn match_tracks(
     };
 
     let unique_tracks = collect_unique_supported_tracks(&snapshot);
+    // 대상 라이브러리가 이미 있다면 먼저 그 안에서 후보를 찾는다. 기존에 같은 곡이
+    // 있으면 검색 요청 없이 쌍으로 확정해 작업 수를 줄인다.
+    let target_snapshot = load_music_snapshot(paths, target, now)?;
+    let local_index = target_snapshot.as_ref().map(build_local_candidate_index);
     let mut pairs = load_pairs(paths)?;
     let mut review_store = load_review(paths, now)?;
 
@@ -195,17 +201,50 @@ pub async fn match_tracks(
     let total_pending = pending.len();
     let run_count = limit.map_or(total_pending, |l| l.min(total_pending));
     let mut searched = 0usize;
+    let mut local_matched = 0usize;
     let mut auto_matched = 0usize;
     let mut review = 0usize;
     let mut unmatched = 0usize;
+    let mut processed = 0usize;
 
     for track in pending.into_iter().take(run_count) {
+        processed += 1;
+        let local_candidates = local_index
+            .as_ref()
+            .map(|index| local_title_candidates(index, &track))
+            .unwrap_or_default();
+        if !local_candidates.is_empty()
+            && let Decision::AutoMatched(winner) = decide(&track, &local_candidates)
+        {
+            pairs.upsert_pair(
+                &track.key,
+                &winner.track.key,
+                DecidedBy::Heuristic,
+                Some(winner.score),
+                now,
+            );
+            review_store.remove_item(&track.key, target, now);
+            auto_matched += 1;
+            local_matched += 1;
+            save_pairs(paths, &pairs)?;
+            save_review(paths, &review_store)?;
+            continue;
+        }
+
         let queries = search_queries(&track, target);
-        let mut candidates = Vec::new();
+        let mut candidates = local_candidates;
         for query in queries.into_iter().take(2) {
             let found = searcher.search(&query).await?;
             if !found.is_empty() {
-                candidates = found;
+                let mut seen: HashSet<TrackKey> = candidates
+                    .iter()
+                    .map(|candidate| candidate.key.clone())
+                    .collect();
+                for candidate in found {
+                    if seen.insert(candidate.key.clone()) {
+                        candidates.push(candidate);
+                    }
+                }
                 break;
             }
         }
@@ -260,12 +299,53 @@ pub async fn match_tracks(
         schema_version: MUSIC_SCHEMA_VERSION,
         to: target,
         searched,
+        local_matched,
         auto_matched,
         review,
         unmatched,
         already_paired,
-        remaining: total_pending.saturating_sub(searched),
+        remaining: total_pending.saturating_sub(processed),
     })
+}
+
+struct LocalCandidateIndex {
+    tracks: Vec<Track>,
+    by_title_token: HashMap<String, Vec<usize>>,
+}
+
+fn build_local_candidate_index(snapshot: &LibrarySnapshot) -> LocalCandidateIndex {
+    let tracks = collect_unique_supported_tracks(snapshot);
+    let mut by_title_token: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, track) in tracks.iter().enumerate() {
+        let norm = normalize_track(track);
+        for token in norm.main_title.split_whitespace() {
+            by_title_token
+                .entry(token.to_string())
+                .or_default()
+                .push(index);
+        }
+    }
+    LocalCandidateIndex {
+        tracks,
+        by_title_token,
+    }
+}
+
+/// 본제목 토큰이 겹치는 대상 라이브러리 곡을 후보로 추린다.
+fn local_title_candidates(index: &LocalCandidateIndex, source: &Track) -> Vec<Track> {
+    let norm = normalize_track(source);
+    let mut indices: Vec<usize> = Vec::new();
+    for token in norm.main_title.split_whitespace() {
+        if let Some(found) = index.by_title_token.get(token) {
+            indices.extend(found.iter().copied());
+        }
+    }
+    indices.sort_unstable();
+    indices.dedup();
+    indices
+        .into_iter()
+        .map(|i| index.tracks[i].clone())
+        .collect()
 }
 
 /// 스냅샷의 좋아요 + 플레이리스트에서 지원되는 고유 곡을 순서대로 모은다.
