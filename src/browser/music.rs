@@ -30,7 +30,7 @@ pub const YTMUSIC_PLAYLISTS_BROWSE_ID: &str = "FEmusic_liked_playlists";
 /// YouTube Music 검색에서 곡(Songs) 필터를 적용하는 `params` 값.
 ///
 /// T0 외부 문서 조사 기준값이며, 실제 로그인 세션(T11)에서 응답과 함께 재확인한다.
-pub const YTMUSIC_SONGS_SEARCH_PARAMS: &str = "EgWKAQIIAWoKEAkQBRAKEAMQBA";
+pub const YTMUSIC_SONGS_SEARCH_PARAMS: &str = "EgWKAQIIAWoMEBAQBBADEBUQCRAK";
 
 /// 최대 재시도 횟수(429 / 5xx).
 const MAX_RETRIES: u32 = 3;
@@ -123,7 +123,11 @@ fn clip(text: &str) -> String {
     out
 }
 
-fn ytmusic_request_js(endpoint: &str, body_expr: &str) -> String {
+fn ytmusic_request_js(
+    endpoint: &str,
+    body_expr: &str,
+    discover_songs_filter: Option<(&str, &str)>,
+) -> String {
     let mut js = String::new();
     js.push_str(
         r#"(async () => {
@@ -132,9 +136,27 @@ fn ytmusic_request_js(endpoint: &str, body_expr: &str) -> String {
     return { ok: false, status: 0, body: '', error: 'music.youtube.com 페이지가 아닙니다', truncated: false };
   }
   const key = cfg.get('INNERTUBE_API_KEY');
-  const context = cfg.get('INNERTUBE_CONTEXT');
+  const rawContext = cfg.get('INNERTUBE_CONTEXT');
+  const context = rawContext ? JSON.parse(JSON.stringify(rawContext)) : rawContext;
   if (!key || !context) {
     return { ok: false, status: 0, body: '', error: 'INNERTUBE 설정을 읽을 수 없습니다', truncated: false };
+  }
+  // UI 요청과 같은 화면·시간대 정보를 context에 채운다. 이 값이 없으면 검색 결과 순위가 달라진다.
+  if (context.client) {
+    const c = context.client;
+    if (c.screenWidthPoints === undefined) c.screenWidthPoints = window.innerWidth || 1200;
+    if (c.screenHeightPoints === undefined) c.screenHeightPoints = window.innerHeight || 900;
+    if (c.screenPixelDensity === undefined) c.screenPixelDensity = window.devicePixelRatio || 1;
+    if (c.screenDensityFloat === undefined) c.screenDensityFloat = window.devicePixelRatio || 1;
+    if (c.utcOffsetMinutes === undefined) c.utcOffsetMinutes = -new Date().getTimezoneOffset();
+    if (c.applicationState === undefined) c.applicationState = 'ACTIVE';
+    if (c.musicAppInfo === undefined) c.musicAppInfo = {
+      pwaInstallabilityStatus: 'PWA_INSTALLABILITY_STATUS_CAN_BE_INSTALLED',
+      webDisplayMode: 'WEB_DISPLAY_MODE_BROWSER',
+      storeDigitalGoodsApiSupportStatus: {
+        playStoreDigitalGoodsApiSupportStatus: 'DIGITAL_GOODS_API_SUPPORT_STATUS_UNSUPPORTED'
+      }
+    };
   }
   const origin = "#,
     );
@@ -162,49 +184,108 @@ fn ytmusic_request_js(endpoint: &str, body_expr: &str) -> String {
     const ts = Math.floor(Date.now() / 1000);
     headers.authorization = 'SAPISIDHASH ' + ts + '_' + await sha1(ts + ' ' + sapisid + ' ' + origin);
   }
-  try {
+  const url = origin + "#,
+    );
+    js.push_str(&js_literal(endpoint));
+    js.push_str(
+        r#" + '?key=' + encodeURIComponent(key) + '&prettyPrint=false';
+"#,
+    );
+    if let Some((query, fallback)) = discover_songs_filter {
+        js.push_str(&format!(
+            r#"  let songsParams = {};
+  try {{
+    const preResponse = await fetch(url, {{
+      method: 'POST',
+      credentials: 'include',
+      headers: headers,
+      body: JSON.stringify({{ context: context, query: {} }}),
+    }});
+    const preJson = await preResponse.json();
+    const chipText = (x) => x && Array.isArray(x.runs)
+      ? x.runs.map((r) => r.text || '').join('')
+      : (x && x.simpleText ? x.simpleText : '');
+    const findSongsParams = (node) => {{
+      if (!node || typeof node !== 'object') return null;
+      if (Array.isArray(node)) {{
+        for (const item of node) {{
+          const found = findSongsParams(item);
+          if (found) return found;
+        }}
+        return null;
+      }}
+      const chip = node.chipCloudChipRenderer;
+      if (chip) {{
+        const label = chipText(chip.text).trim().toLowerCase();
+        const candidate = chip.navigationEndpoint
+          && chip.navigationEndpoint.searchEndpoint
+          && chip.navigationEndpoint.searchEndpoint.params;
+        if ((label === '노래' || label === 'songs') && candidate) return candidate;
+      }}
+      for (const value of Object.values(node)) {{
+        const found = findSongsParams(value);
+        if (found) return found;
+      }}
+      return null;
+    }};
+    const found = findSongsParams(preJson);
+    if (found) songsParams = found;
+  }} catch (error) {{}}
+"#,
+            js_literal(fallback),
+            js_literal(query)
+        ));
+    }
+    js.push_str(
+        r#"  try {
     const body = Object.assign({ context: context }, "#,
     );
     js.push_str(body_expr);
     js.push_str(
         r#");
-    const response = await fetch(origin + "#,
-    );
-    js.push_str(&js_literal(endpoint));
-    js.push_str(&format!(
-        r#" + '?key=' + encodeURIComponent(key) + '&prettyPrint=false', {{
+    const response = await fetch(url, {
       method: 'POST',
       credentials: 'include',
       headers: headers,
       body: JSON.stringify(body),
-    }});
+    });
     const text = await response.text();
-    return {{
+    return {
       ok: response.ok,
       status: response.status,
-      body: text.slice(0, {MAX_BODY_CHARS}),
+      body: text.slice(0, "#,
+    );
+    js.push_str(&MAX_BODY_CHARS.to_string());
+    js.push_str(
+        r#"),
       error: '',
-      truncated: text.length > {MAX_BODY_CHARS},
-    }};
-  }} catch (error) {{
-    return {{ ok: false, status: 0, body: '', error: String(error), truncated: false }};
-  }}
-}})()"#
-    ));
+      truncated: text.length > "#,
+    );
+    js.push_str(&MAX_BODY_CHARS.to_string());
+    js.push_str(
+        r#",
+    };
+  } catch (error) {
+    return { ok: false, status: 0, body: '', error: String(error), truncated: false };
+  }
+})()"#,
+    );
     js
 }
 
 /// YouTube Music 곡 검색(`/youtubei/v1/search`) 스크립트를 만든다.
+///
+/// 첫 요청으로 현재 UI의 필터 칩에서 `노래`(Songs) 파라미터를 얻은 뒤 그 파라미터로
+/// 다시 검색한다. `params`는 칩을 찾지 못했을 때의 대체값이다.
 pub fn ytmusic_search_js(query: &str, params: Option<&str>) -> String {
-    let body_expr = match params.filter(|p| !p.is_empty()) {
-        Some(p) => format!(
-            "{{ query: {}, params: {} }}",
-            js_literal(query),
-            js_literal(p)
-        ),
-        None => format!("{{ query: {} }}", js_literal(query)),
-    };
-    ytmusic_request_js("/youtubei/v1/search", &body_expr)
+    let fallback = params
+        .filter(|p| !p.is_empty())
+        .unwrap_or(YTMUSIC_SONGS_SEARCH_PARAMS);
+    let body_expr = format!(
+        "{{ query: {}, params: songsParams, inlineSettingStatus: 'INLINE_SETTING_STATUS_ON' }}",
+        js_literal(query)
+    );
+    ytmusic_request_js("/youtubei/v1/search", &body_expr, Some((query, fallback)))
 }
 
 /// YouTube Music 목록 조회(`/youtubei/v1/browse`) 스크립트를 만든다.
@@ -217,7 +298,7 @@ pub fn ytmusic_browse_js(browse_id: &str, continuation: Option<&str>) -> String 
         ),
         None => format!("{{ browseId: {} }}", js_literal(browse_id)),
     };
-    ytmusic_request_js("/youtubei/v1/browse", &body_expr)
+    ytmusic_request_js("/youtubei/v1/browse", &body_expr, None)
 }
 
 /// `PageResponse`가 인증/로그아웃 오류를 나타내면 종료 코드 3 오류를 돌려준다.
@@ -1154,6 +1235,11 @@ mod tests {
         assert!(search.contains("INNERTUBE_CONTEXT"));
         assert!(search.contains("아이유 밤편지"));
         assert!(search.contains(YTMUSIC_SONGS_SEARCH_PARAMS));
+        assert!(search.contains("chipCloudChipRenderer"));
+        assert!(search.contains("findSongsParams"));
+        assert!(search.contains("songsParams"));
+        assert!(search.contains("utcOffsetMinutes"));
+        assert!(search.contains("screenWidthPoints"));
         assert!(
             !search.contains("navigator.webdriver"),
             "자동화 탐지 우회 코드는 넣지 않는다"
@@ -1161,12 +1247,13 @@ mod tests {
 
         let search_no_params = ytmusic_search_js("hello \"world\"", None);
         assert!(search_no_params.contains(r#"hello \"world\""#));
-        assert!(!search_no_params.contains("params:"));
+        assert!(search_no_params.contains("params: songsParams"));
 
         let browse = ytmusic_browse_js(YTMUSIC_LIKED_BROWSE_ID, Some("CONT_1"));
         assert!(browse.contains("/youtubei/v1/browse"));
         assert!(browse.contains(YTMUSIC_LIKED_BROWSE_ID));
         assert!(browse.contains("CONT_1"));
+        assert!(!browse.contains("findSongsParams"));
     }
 
     #[test]
