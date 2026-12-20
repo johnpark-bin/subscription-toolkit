@@ -10,4 +10,5 @@ pub mod history;
 pub mod migrate;
 pub mod music;
 pub mod paths;
+pub mod spotify;
 pub mod youtube;

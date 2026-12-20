@@ -1,0 +1,57 @@
+{
+  "playlists": [
+    {
+      "name": "Commute Mix",
+      "lastModifiedDate": "2026-10-01",
+      "description": "출퇴근용 목록",
+      "numberOfFollowers": 0,
+      "collaborators": [],
+      "extraUnknown": "ignored",
+      "items": [
+        {
+          "track": {
+            "trackName": "Night Drive",
+            "artistName": "Retro Wave",
+            "albumName": "Neon City",
+            "trackUri": "spotify:track:2001nightDRV"
+          },
+          "episode": null,
+          "audiobook": null,
+          "localTrack": null,
+          "addedDate": "2026-09-15"
+        },
+        {
+          "track": null,
+          "episode": {
+            "episodeName": "Tech Pod #42",
+            "showName": "Tech Pod",
+            "episodeUri": "spotify:episode:ep42"
+          },
+          "audiobook": null,
+          "localTrack": null,
+          "addedDate": "2026-09-16"
+        },
+        {
+          "track": null,
+          "episode": null,
+          "audiobook": null,
+          "localTrack": {
+            "name": "Demo Tape"
+          },
+          "addedDate": "2026-09-17"
+        },
+        {
+          "track": {
+            "trackName": "No URI Track",
+            "artistName": "Nobody",
+            "albumName": "None"
+          },
+          "episode": null,
+          "audiobook": null,
+          "localTrack": null,
+          "addedDate": "2026-09-18"
+        }
+      ]
+    }
+  ]
+}
