@@ -191,6 +191,74 @@ fn nfkc_lower(input: &str) -> String {
     input.nfkc().collect::<String>().to_lowercase()
 }
 
+/// 괄호 안 별칭 조각을 추출한다(예: `아이유(IU)` → `IU`, `BTS (방탄소년단)` → `방탄소년단`).
+fn extract_parenthetical_aliases(artist: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut depth = 0usize;
+    for ch in artist.chars() {
+        match ch {
+            '(' | '[' | '{' => {
+                if depth == 0 {
+                    current.clear();
+                } else {
+                    current.push(ch);
+                }
+                depth += 1;
+            }
+            ')' | ']' | '}' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    let trimmed = current.trim();
+                    if !trimmed.is_empty() {
+                        out.push(trimmed.to_string());
+                    }
+                    current.clear();
+                } else {
+                    current.push(ch);
+                }
+            }
+            _ if depth > 0 => current.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// 제목의 기본형과 괄호/대괄호 별칭을 정규화해 비교 후보로 돌려준다.
+///
+/// 예: `붐바야(Boombayah)` → `["붐바야", "boombayah"]`.
+pub fn title_variants(raw_title: &str) -> Vec<String> {
+    let lower = nfkc_lower(raw_title);
+    let (base, modifiers) = split_title_modifiers(&lower);
+    let base = base.trim().to_string();
+    let mut out = Vec::new();
+    let mut candidates = vec![(base.clone(), true)];
+    for modifier in modifiers {
+        candidates.push((modifier, false));
+    }
+    for (text, is_base) in candidates {
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        if !is_base && (!extract_featured_artists(text).is_empty() || looks_like_modifier(text)) {
+            continue;
+        }
+        let norm = normalize_text(text);
+        if !norm.is_empty() && !out.contains(&norm) {
+            out.push(norm);
+        }
+    }
+    if out.is_empty() {
+        let norm = normalize_text(&lower);
+        if !norm.is_empty() {
+            out.push(norm);
+        }
+    }
+    out
+}
+
 fn strip_parenthetical_alias(artist: &str) -> String {
     let mut out = String::with_capacity(artist.len());
     let mut depth = 0usize;

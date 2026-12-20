@@ -285,6 +285,36 @@ mod tests {
     }
 
     #[test]
+    fn title_parenthetical_alias_and_artist_alias_match() {
+        let src = track("spotify:a", "BOOMBAYAH", &["BLACKPINK"], Some(240_793));
+        let cand = track(
+            "ytmusic:b",
+            "붐바야(Boombayah)",
+            &["BLACKPINK"],
+            Some(241_000),
+        );
+        let scored = score_candidate(&src, &cand);
+        assert!(scored.score > 0.95, "score={}", scored.score);
+        assert!(scored.reasons.iter().any(|r| r.starts_with("title 1.00")));
+
+        let src = track("spotify:c", "Any song", &["ZICO"], Some(227_226));
+        let cand = track("ytmusic:d", "아무노래", &["지코 (ZICO)"], Some(228_000));
+        let scored = score_candidate(&src, &cand);
+        assert!(scored.reasons.iter().any(|r| r.starts_with("artist 1.00")));
+    }
+
+    #[test]
+    fn equal_scores_prefer_higher_play_count() {
+        let src = track("spotify:a", "Song", &["Band"], Some(200_000));
+        let mut low = track("ytmusic:low", "Song", &["Band"], Some(200_000));
+        low.play_count = Some(100);
+        let mut high = track("ytmusic:high", "Song", &["Band"], Some(200_000));
+        high.play_count = Some(100_000_000);
+        let ranked = score_candidates(&src, &[low, high]);
+        assert_eq!(ranked[0].track.key.id(), "high");
+    }
+
+    #[test]
     fn version_mismatch_and_non_song_apply_multipliers() {
         let src = track("spotify:a", "Song", &["Band"], Some(200_000));
         let mut cand = track("ytmusic:b", "Song (Live)", &["Band"], Some(200_000));

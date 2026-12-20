@@ -642,6 +642,49 @@ fn parse_track_renderer(renderer: &Value) -> Option<Track> {
     })
 }
 
+/// YouTube Music 검색 응답의 재생수 문자열(예: `26억회 재생`, `1.4천회 재생`, `691회 재생`)을 수치로 바꾼다.
+pub fn parse_play_count(text: &str) -> Option<u64> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.' || chars[i] == ',') {
+            i += 1;
+        }
+        let number_text: String = chars[start..i].iter().filter(|c| **c != ',').collect();
+        let Ok(number) = number_text.parse::<f64>() else {
+            continue;
+        };
+        let mut j = i;
+        while j < chars.len() && chars[j].is_whitespace() {
+            j += 1;
+        }
+        let unit = chars.get(j).copied();
+        let mult = match unit {
+            Some('억') => Some(100_000_000.0),
+            Some('만') => Some(10_000.0),
+            Some('천') => Some(1_000.0),
+            Some('회') => Some(1.0),
+            _ => None,
+        };
+        if let Some(mult) = mult {
+            // 접미사가 바로 붙어 있는 경우(예: 억회/만회/천회)만 재생수로 간주한다.
+            let after = chars.get(j + 1).copied();
+            if unit == Some('회') || after == Some('회') {
+                return Some((number * mult).round() as u64);
+            }
+        }
+        if unit == Some(':') || chars.get(i).copied() == Some(':') {
+            continue;
+        }
+    }
+    None
+}
+
 fn flex_column_runs(column: &Value) -> Option<&Vec<Value>> {
     column
         .get("musicResponsiveListItemFlexColumnRenderer")
