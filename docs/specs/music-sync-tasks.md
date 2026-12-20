@@ -33,7 +33,7 @@
 | ID | 작업 | 선행 | 상태 |
 | --- | --- | --- | --- |
 | T0 | 외부 사실 확인과 스펙 보정 | - | 완료 |
-| T1 | 곡 모델·정규화·점수·판정(순수 로직)과 골든 픽스처 | T0 | 대기 |
+| T1 | 곡 모델·정규화·점수·판정(순수 로직)과 골든 픽스처 | T0 | 완료 |
 | T2 | Spotify 인증(PKCE)과 토큰 저장 | T0 | 대기 |
 | T3 | Spotify 클라이언트(읽기·검색·쓰기)와 오류 매핑 | T2 | 대기 |
 | T4 | Spotify 내보내기 파일 파서 | T1 | 대기 |
@@ -56,8 +56,8 @@
 
 - 할 일: 스펙 7.1~7.4를 `src/music/`에 순수 함수로 구현한다. `tests/fixtures/music/`에 골든 픽스처를 만든다(스펙 11장의 최소 사례).
 - 완료 조건: 수용 기준 5. 정규화·점수·판정 단위 테스트가 경계값(길이 3초/10초/30초, 임계값 양쪽, 후보 없음, 길이·앨범 없음)을 다룬다. I/O와 시간 의존이 없다.
-- 검증 근거: (완료 시 기록)
-- 남은 쟁점: 새 의존성(유니코드 정규화, 문자열 유사도) 도입 여부를 AGENTS.md 3장 기준으로 판단한다.
+- 검증 근거: `./build.sh test --platform macos` 통과(`lint`, `unit` 80[+11], `integration` 111[`music_match` 골든 13개 사례 포함], `doc` 0, 실패 0).
+- 남은 쟁점: `unicode-normalization` 0.1.26 추가(유니코드 NFKC는 표준/기존 의존성으로 불가, MIT/Apache-2.0, rust-unicode 유지보수). 문자열 유사도는 직접 구현으로 의존성 미추가.
 
 ### T2. Spotify 인증과 토큰 저장
 
@@ -134,8 +134,8 @@
 세션을 끝낼 때 아래 항목을 현재 상태로 덮어쓴다(누적하지 않는다).
 
 - 기준선(변경 전 `./build.sh test --platform macos` 결과): 통과 — `lint`, `unit` 69, `integration` 110(`auth` 8, `browser_cdp` 22, `build_entry` 9, `cli` 19, `executor` 6, `history` 13, `http_contract` 14, `likes` 4, `playlists` 5, `reconcile_api` 4, `subscriptions` 6), `doc` 0(실패 0). Linux/Windows는 현재 호스트에서 미실행.
-- 진행 중인 작업과 브랜치: 없음
-- 병합되지 않은 브랜치·worktree: 없음
-- 다음에 할 일: T1
+- 진행 중인 작업과 브랜치: T2 (`feat/2026-12-20-music-spotify-auth`, worktree 병렬 구현 중)
+- 병합되지 않은 브랜치·worktree: `feat/2026-12-20-music-spotify-auth` (`../stk-wt-spotify-auth`)
+- 다음에 할 일: T2 병합 후 T3·T4·T5 병렬/순차 진행
 - 사용자 확인 대기: 없음
 - 미실행 검증과 사유: 로그인된 Chrome(`127.0.0.1:9222`)과 Spotify 개발자 앱·내보내기 실파일 미제공으로 T0 실세션 확인 미실행(스펙 13장 O1·O2 이관).
