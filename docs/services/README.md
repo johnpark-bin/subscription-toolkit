@@ -8,6 +8,8 @@
 | --- | --- | --- | --- |
 | YouTube | 구독·플레이리스트·좋아요 복사, 시청기록 리포트+비공개 플레이리스트 재현 | Google Cloud 프로젝트, YouTube Data API v3, OAuth 데스크톱 클라이언트, 양쪽 계정 채널 | [youtube.md](youtube.md) |
 
+계획 중인 서비스: Spotify ↔ YouTube Music 음악 라이브러리 동기화([스펙](../specs/music-sync.md), 미구현). 구현되면 이 표에 행을 추가하고 `spotify.md`를 만든다.
+
 새 서비스가 추가되면 이 표에 행을 추가하고, 아래 체크리스트대로 문서를 만든다.
 
 ## 새 서비스 문서 체크리스트
