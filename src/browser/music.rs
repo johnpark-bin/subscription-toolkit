@@ -783,6 +783,11 @@ fn watch_endpoint(navigation: Option<&Value>) -> Option<&Value> {
     navigation?.get("watchEndpoint")
 }
 
+fn on_tap_watch_endpoint(renderer: &Value) -> Option<&Value> {
+    let on_tap = renderer.get("onTap")?;
+    watch_endpoint(Some(on_tap)).or_else(|| watch_endpoint(on_tap.get("navigationEndpoint")))
+}
+
 fn overlay_watch_endpoint(renderer: &Value) -> Option<&Value> {
     renderer
         .get("overlay")
@@ -1674,5 +1679,253 @@ mod tests {
         })
         .expect_err("UNAUTHENTICATED는 인증 오류여야 한다");
         assert_eq!(unauth.exit_code(), 3);
+    }
+
+    fn search_item(
+        video_id: &str,
+        title: &str,
+        artist: &str,
+        album: Option<&str>,
+        duration: &str,
+        video_type: &str,
+    ) -> Value {
+        let mut runs = vec![
+            json!({ "text": "Song" }),
+            json!({ "text": " • " }),
+            json!({
+                "text": artist,
+                "navigationEndpoint": {
+                    "browseEndpoint": { "browseId": "UC_TEST_ARTIST" }
+                }
+            }),
+        ];
+        if let Some(album) = album {
+            runs.push(json!({ "text": " • " }));
+            runs.push(json!({
+                "text": album,
+                "navigationEndpoint": {
+                    "browseEndpoint": { "browseId": "MPREb_TEST_ALBUM" }
+                }
+            }));
+        }
+        runs.push(json!({ "text": " • " }));
+        runs.push(json!({ "text": duration }));
+        json!({
+            "musicResponsiveListItemRenderer": {
+                "playlistItemData": { "videoId": video_id },
+                "flexColumns": [
+                    {
+                        "musicResponsiveListItemFlexColumnRenderer": {
+                            "text": {
+                                "runs": [{
+                                    "text": title,
+                                    "navigationEndpoint": {
+                                        "watchEndpoint": {
+                                            "videoId": video_id,
+                                            "watchEndpointMusicSupportedConfigs": {
+                                                "watchEndpointMusicConfig": {
+                                                    "musicVideoType": video_type
+                                                }
+                                            }
+                                        }
+                                    }
+                                }]
+                            }
+                        }
+                    },
+                    {
+                        "musicResponsiveListItemFlexColumnRenderer": {
+                            "text": { "runs": runs }
+                        }
+                    }
+                ]
+            }
+        })
+    }
+
+    #[test]
+    fn parse_search_response_merges_unfiltered_and_songs_by_video_id() {
+        let unfiltered = json!({
+            "contents": {
+                "musicShelfRenderer": {
+                    "contents": [
+                        search_item(
+                            "UF_ONLY",
+                            "The Way You Make Me Feel",
+                            "Michael Jackson",
+                            None,
+                            "4:58",
+                            "MUSIC_VIDEO_TYPE_OMV"
+                        ),
+                        search_item(
+                            "DUP_ID",
+                            "Dup (Official Video)",
+                            "Artist",
+                            None,
+                            "3:20",
+                            "MUSIC_VIDEO_TYPE_OMV"
+                        )
+                    ]
+                }
+            }
+        });
+        let songs = json!({
+            "contents": {
+                "musicShelfRenderer": {
+                    "contents": [
+                        search_item(
+                            "DUP_ID",
+                            "Dup",
+                            "Artist",
+                            Some("Official Album"),
+                            "3:20",
+                            "MUSIC_VIDEO_TYPE_ATV"
+                        ),
+                        search_item(
+                            "SONGS_ONLY",
+                            "Love wins all",
+                            "IU",
+                            Some("Album"),
+                            "3:45",
+                            "MUSIC_VIDEO_TYPE_ATV"
+                        )
+                    ]
+                }
+            }
+        });
+        let fixture = json!({
+            "__stk_dual_search": {
+                "unfiltered": unfiltered,
+                "songs": songs
+            }
+        });
+
+        let tracks = parse_search_response(&fixture);
+        assert_eq!(tracks.len(), 3);
+        assert_eq!(
+            tracks.iter().map(|t| t.key.id()).collect::<Vec<_>>(),
+            vec!["UF_ONLY", "DUP_ID", "SONGS_ONLY"]
+        );
+        let duplicate = tracks
+            .iter()
+            .find(|t| t.key.id() == "DUP_ID")
+            .expect("중복 병합 곡");
+        assert_eq!(duplicate.kind, TrackKind::Song);
+        assert_eq!(duplicate.title, "Dup");
+        assert_eq!(duplicate.album.as_deref(), Some("Official Album"));
+        assert_eq!(duplicate.duration_ms, Some(200_000));
+    }
+
+    #[test]
+    fn parse_track_renderer_ignores_korean_separator_and_stats_tokens() {
+        assert!(is_artist_separator("및"));
+        for token in ["26억회 재생", "1.4천회 재생", "691회 재생", "재생"] {
+            assert!(
+                is_stats_token(token),
+                "stats token으로 분류되어야 한다: {token}"
+            );
+        }
+        let fixture = json!({
+            "contents": {
+                "musicShelfRenderer": {
+                    "contents": [{
+                        "musicResponsiveListItemRenderer": {
+                            "playlistItemData": { "videoId": "SEP_ID_1" },
+                            "flexColumns": [
+                                {
+                                    "musicResponsiveListItemFlexColumnRenderer": {
+                                        "text": { "runs": [{ "text": "Snowman" }] }
+                                    }
+                                },
+                                {
+                                    "musicResponsiveListItemFlexColumnRenderer": {
+                                        "text": {
+                                            "runs": [
+                                                { "text": "Song" },
+                                                { "text": " • " },
+                                                { "text": "Sia" },
+                                                { "text": " 및 " },
+                                                { "text": "Endel" },
+                                                { "text": " • " },
+                                                { "text": "26억회 재생" },
+                                                { "text": " • " },
+                                                { "text": "4:20" }
+                                            ]
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }]
+                }
+            }
+        });
+        let tracks = parse_search_response(&fixture);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].artists, vec!["Sia", "Endel"]);
+        assert_eq!(tracks[0].album, None);
+        assert_eq!(tracks[0].duration_ms, Some(260_000));
+    }
+
+    #[test]
+    fn parse_card_shelf_track_reads_top_level_video_metadata() {
+        let card = |title: &str, field: &str| -> Value {
+            let endpoint = json!({
+                "watchEndpoint": {
+                    "videoId": format!("{field}_VID"),
+                    "watchEndpointMusicSupportedConfigs": {
+                        "watchEndpointMusicConfig": {
+                            "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"
+                        }
+                    }
+                }
+            });
+            let mut renderer = json!({
+                "title": { "runs": [{ "text": title }] },
+                "subtitle": {
+                    "runs": [
+                        { "text": "Song" },
+                        { "text": " • " },
+                        { "text": "Artist" },
+                        { "text": " • " },
+                        { "text": "3:00" }
+                    ]
+                }
+            });
+            match field {
+                "NAV" => renderer["navigationEndpoint"] = endpoint,
+                "ON_TAP" => renderer["onTap"] = endpoint,
+                "OVERLAY" => {
+                    renderer["overlay"] = json!({
+                        "musicItemThumbnailOverlayRenderer": {
+                            "content": {
+                                "musicPlayButtonRenderer": {
+                                    "playNavigationEndpoint": endpoint
+                                }
+                            }
+                        }
+                    });
+                }
+                _ => unreachable!(),
+            }
+            renderer
+        };
+        let fixture = json!({
+            "contents": {
+                "musicShelfRenderer": {
+                    "contents": [
+                        { "musicCardShelfRenderer": card("Nav Card", "NAV") },
+                        { "musicCardShelfRenderer": card("OnTap Card", "ON_TAP") },
+                        { "musicCardShelfRenderer": card("Overlay Card", "OVERLAY") }
+                    ]
+                }
+            }
+        });
+        let tracks = parse_search_response(&fixture);
+        assert_eq!(tracks.len(), 3);
+        assert_eq!(tracks[0].key.id(), "NAV_VID");
+        assert_eq!(tracks[1].key.id(), "ON_TAP_VID");
+        assert_eq!(tracks[2].key.id(), "OVERLAY_VID");
+        assert!(tracks.iter().all(|track| track.kind == TrackKind::Song));
     }
 }

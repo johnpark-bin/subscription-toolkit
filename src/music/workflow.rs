@@ -357,15 +357,13 @@ pub async fn match_tracks_with_hints(
         for query in queries {
             let found = searcher.search(&query).await?;
             if !found.is_empty() {
-                let mut seen: HashSet<TrackKey> = candidates
-                    .iter()
-                    .map(|candidate| candidate.key.clone())
-                    .collect();
-                for candidate in found {
-                    if seen.insert(candidate.key.clone()) {
-                        candidates.push(candidate);
-                    }
-                }
+                candidates = merge_search_tracks(candidates, found);
+            }
+            // 후보가 노이즈뿐이면 다음 쿼리도 실행해 원본/힌트 쿼리 결과를 합친다.
+            if matches!(
+                decide(&scoring_track, &candidates),
+                Decision::AutoMatched(_)
+            ) {
                 break;
             }
         }
