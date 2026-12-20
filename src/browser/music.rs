@@ -1,0 +1,1390 @@
+//! YouTube Music(`music.youtube.com`) 브라우저 읽기·검색 백엔드.
+//!
+//! 사용자가 로그인한 Chrome 세션에서 `window.ytcfg`와 `SAPISIDHASH`로
+//! YouTube Music 내부 엔드포인트(`/youtubei/v1/search`, `/youtubei/v1/browse`)를 호출한다.
+//! 지문 위장이나 자동화 탐지 우회는 넣지 않으며, 페이싱과 재시도만 다룬다.
+
+use std::collections::HashSet;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+
+use crate::browser::cdp::{CdpClient, CdpError, PageResponse};
+use crate::browser::jitter::Jitter;
+use crate::browser::page;
+use crate::error::AppError;
+use crate::music::model::{
+    LibrarySnapshot, Playlist, Service, SkippedPlaylist, Track, TrackKey, TrackKind,
+};
+
+/// YouTube Music 웹 오리진.
+pub const YOUTUBE_MUSIC_URL: &str = "https://music.youtube.com/";
+/// YouTube Music 요청의 `origin`/`x-origin` 값(후행 슬래시 없음).
+const YOUTUBE_MUSIC_ORIGIN: &str = "https://music.youtube.com";
+/// YouTube Music 좋아요 곡 목록 browse ID.
+pub const YTMUSIC_LIKED_BROWSE_ID: &str = "FEmusic_liked_videos";
+/// YouTube Music 플레이리스트 목록 browse ID.
+pub const YTMUSIC_PLAYLISTS_BROWSE_ID: &str = "FEmusic_liked_playlists";
+/// YouTube Music 검색에서 곡(Songs) 필터를 적용하는 `params` 값.
+///
+/// T0 외부 문서 조사 기준값이며, 실제 로그인 세션(T11)에서 응답과 함께 재확인한다.
+pub const YTMUSIC_SONGS_SEARCH_PARAMS: &str = "EgWKAQIIAWoKEAkQBRAKEAMQBA";
+
+/// 최대 재시도 횟수(429 / 5xx).
+const MAX_RETRIES: u32 = 3;
+/// 페이지 스크립트에서 반환할 최대 응답 본문 길이(문자 수).
+const MAX_BODY_CHARS: usize = 2_000_000;
+/// 오류 메시지에 포함할 응답 본문 최대 길이(문자 수).
+const ERROR_CLIP_CHARS: usize = 300;
+
+/// YouTube Music 브라우저 읽기·검색 옵션.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct YtMusicReadOptions {
+    /// 페이지네이션·목록 요청 사이 최소 대기 시간(밀리초).
+    pub delay_ms: u64,
+    /// 최소 대기에 더할 무작위 폭 상한(밀리초).
+    pub jitter_ms: u64,
+    /// 결정적 지터용 난수 시드.
+    pub seed: u64,
+    /// 429·5xx 재시도 기본 대기 시간(밀리초, 2배씩 증가).
+    pub retry_base_ms: u64,
+    /// 페이지네이션 최대 페이지 수.
+    pub max_pages: usize,
+}
+
+impl Default for YtMusicReadOptions {
+    fn default() -> Self {
+        Self {
+            delay_ms: 1_500,
+            jitter_ms: 500,
+            seed: 0,
+            retry_base_ms: 2_000,
+            max_pages: 50,
+        }
+    }
+}
+
+/// YouTube Music 브라우저 읽기·검색 인터페이스.
+///
+/// `pull`·`match` 단계를 가짜 WebSocket 서버 없이 테스트할 수 있도록 CDP 호출을 추상화한다.
+#[async_trait]
+pub trait YtMusicReader: Send {
+    /// 검색어로 YouTube Music 곡 후보를 조회한다.
+    async fn search(&mut self, query: &str) -> Result<Vec<Track>, AppError>;
+    /// 좋아요 곡과 플레이리스트 스냅샷을 읽는다.
+    async fn read_library(&mut self, now: DateTime<Utc>) -> Result<LibrarySnapshot, AppError>;
+}
+
+/// [`CdpClient`]를 감싸 [`YtMusicReader`]를 구현하는 클라이언트.
+pub struct CdpYtMusicClient {
+    cdp: CdpClient,
+    options: YtMusicReadOptions,
+}
+
+impl CdpYtMusicClient {
+    /// 새 YouTube Music CDP 클라이언트를 만든다.
+    pub fn new(cdp: CdpClient, options: YtMusicReadOptions) -> Self {
+        Self { cdp, options }
+    }
+
+    /// 내부 [`CdpClient`]를 꺼낸다.
+    pub fn into_inner(self) -> CdpClient {
+        self.cdp
+    }
+}
+
+#[async_trait]
+impl YtMusicReader for CdpYtMusicClient {
+    async fn search(&mut self, query: &str) -> Result<Vec<Track>, AppError> {
+        search_ytmusic(&mut self.cdp, query, &self.options).await
+    }
+
+    async fn read_library(&mut self, now: DateTime<Utc>) -> Result<LibrarySnapshot, AppError> {
+        read_ytmusic_library(&mut self.cdp, &self.options, now).await
+    }
+}
+
+fn js_literal(text: &str) -> String {
+    Value::String(text.to_string()).to_string()
+}
+
+fn cdp_error(error: CdpError) -> AppError {
+    AppError::Config(format!("{error} — {}", error.hint()))
+}
+
+fn clip(text: &str) -> String {
+    if text.chars().count() <= ERROR_CLIP_CHARS {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(ERROR_CLIP_CHARS).collect();
+    out.push('…');
+    out
+}
+
+fn ytmusic_request_js(endpoint: &str, body_expr: &str) -> String {
+    let mut js = String::new();
+    js.push_str(
+        r#"(async () => {
+  const cfg = window.ytcfg;
+  if (!cfg || typeof cfg.get !== 'function') {
+    return { ok: false, status: 0, body: '', error: 'music.youtube.com 페이지가 아닙니다', truncated: false };
+  }
+  const key = cfg.get('INNERTUBE_API_KEY');
+  const context = cfg.get('INNERTUBE_CONTEXT');
+  if (!key || !context) {
+    return { ok: false, status: 0, body: '', error: 'INNERTUBE 설정을 읽을 수 없습니다', truncated: false };
+  }
+  const origin = "#,
+    );
+    js.push_str(&js_literal(YOUTUBE_MUSIC_ORIGIN));
+    js.push_str(
+        r#";
+  const client = context.client || {};
+  const clientName = cfg.get('INNERTUBE_CONTEXT_CLIENT_NAME') || client.clientName || 67;
+  const sapisidMatch = document.cookie.match(/(?:^|; )SAPISID=([^;]+)/);
+  const sapisid = sapisidMatch ? sapisidMatch[1] : '';
+  const sha1 = async (text) => Array.from(
+    new Uint8Array(await crypto.subtle.digest('SHA-1', new TextEncoder().encode(text)))
+  ).map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  const headers = {
+    'content-type': 'application/json',
+    'x-origin': origin,
+    'x-youtube-client-name': String(clientName),
+    'x-youtube-client-version': String(client.clientVersion || ''),
+  };
+  if (sapisid) {
+    const ts = Math.floor(Date.now() / 1000);
+    headers.authorization = 'SAPISIDHASH ' + ts + '_' + await sha1(ts + ' ' + sapisid + ' ' + origin);
+  }
+  try {
+    const body = Object.assign({ context: context }, "#,
+    );
+    js.push_str(body_expr);
+    js.push_str(
+        r#");
+    const response = await fetch(origin + "#,
+    );
+    js.push_str(&js_literal(endpoint));
+    js.push_str(&format!(
+        r#" + '?key=' + encodeURIComponent(key) + '&prettyPrint=false', {{
+      method: 'POST',
+      credentials: 'include',
+      headers: headers,
+      body: JSON.stringify(body),
+    }});
+    const text = await response.text();
+    return {{
+      ok: response.ok,
+      status: response.status,
+      body: text.slice(0, {MAX_BODY_CHARS}),
+      error: '',
+      truncated: text.length > {MAX_BODY_CHARS},
+    }};
+  }} catch (error) {{
+    return {{ ok: false, status: 0, body: '', error: String(error), truncated: false }};
+  }}
+}})()"#
+    ));
+    js
+}
+
+/// YouTube Music 곡 검색(`/youtubei/v1/search`) 스크립트를 만든다.
+pub fn ytmusic_search_js(query: &str, params: Option<&str>) -> String {
+    let body_expr = match params.filter(|p| !p.is_empty()) {
+        Some(p) => format!(
+            "{{ query: {}, params: {} }}",
+            js_literal(query),
+            js_literal(p)
+        ),
+        None => format!("{{ query: {} }}", js_literal(query)),
+    };
+    ytmusic_request_js("/youtubei/v1/search", &body_expr)
+}
+
+/// YouTube Music 목록 조회(`/youtubei/v1/browse`) 스크립트를 만든다.
+pub fn ytmusic_browse_js(browse_id: &str, continuation: Option<&str>) -> String {
+    let body_expr = match continuation.filter(|token| !token.is_empty()) {
+        Some(token) => format!(
+            "{{ browseId: {}, continuation: {} }}",
+            js_literal(browse_id),
+            js_literal(token)
+        ),
+        None => format!("{{ browseId: {} }}", js_literal(browse_id)),
+    };
+    ytmusic_request_js("/youtubei/v1/browse", &body_expr)
+}
+
+/// `PageResponse`가 인증/로그아웃 오류를 나타내면 종료 코드 3 오류를 돌려준다.
+pub fn ensure_auth_error(resp: &PageResponse) -> Result<(), AppError> {
+    let body_unauth =
+        !resp.ok && (resp.body.contains("UNAUTHENTICATED") || resp.body.contains("LOGIN_REQUIRED"));
+    let error_unauth = resp.error.contains("UNAUTHENTICATED")
+        || resp.error.contains("LOGIN_REQUIRED")
+        || resp.error.contains("로그인이 필요");
+
+    if resp.is_auth_problem() || body_unauth || error_unauth {
+        let detail = if resp.status > 0 {
+            format!("HTTP {}", resp.status)
+        } else {
+            "UNAUTHENTICATED".to_string()
+        };
+        return Err(AppError::Auth(format!(
+            "YouTube Music 브라우저 세션이 로그인되어 있지 않거나 만료되었습니다({detail}). Chrome에서 music.youtube.com에 로그인한 뒤 다시 실행하세요."
+        )));
+    }
+    Ok(())
+}
+
+/// `"3:45"`, `"1:02:30"`, `"0:59"` 형식의 재생 길이 문자열을 밀리초로 바꾼다.
+pub fn parse_duration_ms(text: &str) -> Option<u64> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = trimmed.split(':').collect();
+    if parts.len() != 2 && parts.len() != 3 {
+        return None;
+    }
+    let mut values = Vec::with_capacity(parts.len());
+    for part in parts {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        values.push(part.parse::<u64>().ok()?);
+    }
+
+    let total_secs = match values.as_slice() {
+        [minutes, seconds] if *seconds < 60 => minutes.checked_mul(60)?.checked_add(*seconds)?,
+        [hours, minutes, seconds] if *minutes < 60 && *seconds < 60 => hours
+            .checked_mul(3_600)?
+            .checked_add(minutes.checked_mul(60)?)?
+            .checked_add(*seconds)?,
+        _ => return None,
+    };
+    total_secs.checked_mul(1_000)
+}
+
+/// YouTube Music 검색 응답 JSON에서 곡 목록을 추출한다.
+///
+/// `videoId` 기준으로 중복을 제거하고 응답 순서를 유지한다.
+pub fn parse_search_response(json: &Value) -> Vec<Track> {
+    let mut tracks = Vec::new();
+    let mut seen = HashSet::new();
+    collect_tracks(json, &mut tracks, &mut seen);
+    tracks
+}
+
+/// YouTube Music 좋아요/플레이리스트 트랙 목록 응답 JSON에서 곡과 다음 페이지 토큰을 추출한다.
+pub fn parse_track_list_response(json: &Value) -> (Vec<Track>, Option<String>) {
+    let mut tracks = Vec::new();
+    let mut seen = HashSet::new();
+    collect_tracks(json, &mut tracks, &mut seen);
+    let continuation = find_continuation(json);
+    (tracks, continuation)
+}
+
+/// YouTube Music 플레이리스트 목록 응답 JSON에서 `(playlist_id, title)` 목록과 다음 토큰을 추출한다.
+///
+/// `VL` 접두사는 제거하고, 좋아요 목록(`LM`)과 시스템 카드(`FEmusic_*`, `FE*`, `SE`)는 제외한다.
+pub fn parse_playlist_list_response(json: &Value) -> (Vec<(String, String)>, Option<String>) {
+    let mut playlists = Vec::new();
+    let mut seen = HashSet::new();
+    collect_playlists(json, &mut playlists, &mut seen);
+    let continuation = find_continuation(json);
+    (playlists, continuation)
+}
+
+fn find_continuation(node: &Value) -> Option<String> {
+    match node {
+        Value::Object(map) => {
+            if let Some(token) = map
+                .get("continuationEndpoint")
+                .and_then(|v| v.get("continuationCommand"))
+                .and_then(|v| v.get("token"))
+                .and_then(Value::as_str)
+                .filter(|t| !t.is_empty())
+            {
+                return Some(token.to_string());
+            }
+            if let Some(token) = map
+                .get("continuationCommand")
+                .and_then(|v| v.get("token"))
+                .and_then(Value::as_str)
+                .filter(|t| !t.is_empty())
+            {
+                return Some(token.to_string());
+            }
+            if let Some(token) = map
+                .get("nextContinuationData")
+                .and_then(|v| v.get("continuation"))
+                .and_then(Value::as_str)
+                .filter(|t| !t.is_empty())
+            {
+                return Some(token.to_string());
+            }
+            for value in map.values() {
+                if let Some(token) = find_continuation(value) {
+                    return Some(token);
+                }
+            }
+            None
+        }
+        Value::Array(items) => items.iter().find_map(find_continuation),
+        _ => None,
+    }
+}
+
+fn collect_tracks(node: &Value, out: &mut Vec<Track>, seen: &mut HashSet<String>) {
+    match node {
+        Value::Object(map) => {
+            if let Some(renderer) = map.get("musicResponsiveListItemRenderer") {
+                if let Some(track) = parse_track_renderer(renderer)
+                    && seen.insert(track.key.id().to_string())
+                {
+                    out.push(track);
+                }
+                return;
+            }
+            for value in map.values() {
+                collect_tracks(value, out, seen);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_tracks(item, out, seen);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn parse_track_renderer(renderer: &Value) -> Option<Track> {
+    let flex_columns = renderer.get("flexColumns").and_then(Value::as_array)?;
+    let title_runs = flex_column_runs(flex_columns.first()?)?;
+
+    let video_id = extract_video_id(renderer, title_runs)?;
+    let key = TrackKey::ytmusic(video_id).ok()?;
+
+    let title = join_runs_text(title_runs).trim().to_string();
+    if title.is_empty() {
+        return None;
+    }
+
+    let mut artists: Vec<String> = Vec::new();
+    let mut album: Option<String> = None;
+    let mut duration_ms: Option<u64> = None;
+    let mut type_hint: Option<TrackKind> = None;
+
+    if let Some(meta_runs) = flex_columns.get(1).and_then(flex_column_runs) {
+        let mut unknown_groups: Vec<Vec<String>> = Vec::new();
+        for group in split_bullet_runs(meta_runs) {
+            let group_text = join_runs_text(&group).trim().to_string();
+            if group_text.is_empty() {
+                continue;
+            }
+
+            if let Some(kind) = classify_type_label(&group_text) {
+                if type_hint.is_none() {
+                    type_hint = Some(kind);
+                }
+                continue;
+            }
+            if is_ignored_label(&group_text) || is_stats_token(&group_text) {
+                continue;
+            }
+
+            let mut classified = false;
+            let mut has_artist_browse = false;
+            let mut unclassified_runs: Vec<String> = Vec::new();
+            for run in &group {
+                let text = run
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim();
+                if text.is_empty() || is_artist_separator(text) {
+                    continue;
+                }
+                if let Some(browse_id) = run_browse_id(run) {
+                    if browse_id.starts_with("UC") {
+                        push_unique(&mut artists, text);
+                        has_artist_browse = true;
+                        classified = true;
+                    } else if browse_id.starts_with("MPREb") {
+                        if album.is_none() {
+                            album = Some(text.to_string());
+                        }
+                        classified = true;
+                    } else if browse_id.starts_with("FEmusic_") {
+                        classified = true;
+                    } else {
+                        unclassified_runs.push(text.to_string());
+                    }
+                } else {
+                    unclassified_runs.push(text.to_string());
+                }
+            }
+            if classified {
+                if has_artist_browse {
+                    for name in unclassified_runs {
+                        push_unique(&mut artists, &name);
+                    }
+                }
+                continue;
+            }
+
+            if let Some(ms) = parse_duration_ms(&group_text) {
+                duration_ms = Some(ms);
+                continue;
+            }
+
+            let parts = split_artist_texts(&group);
+            if !parts.is_empty() {
+                unknown_groups.push(parts);
+            }
+        }
+
+        // browseId가 없는 항목은 위치 기반으로 아티스트·앨범을 채운다.
+        for parts in unknown_groups {
+            if artists.is_empty() {
+                for name in parts {
+                    push_unique(&mut artists, &name);
+                }
+            } else if album.is_none() {
+                let joined = parts.join(" ");
+                if !joined.is_empty() {
+                    album = Some(joined);
+                }
+            }
+        }
+    }
+
+    // 플레이리스트·좋아요 목록은 앨범이 flexColumns[2], 재생 길이가 fixedColumns[0]에 올 수 있다.
+    if album.is_none()
+        && let Some(col2_runs) = flex_columns.get(2).and_then(flex_column_runs)
+    {
+        let text = join_runs_text(col2_runs).trim().to_string();
+        if !text.is_empty() && !is_stats_token(&text) && parse_duration_ms(&text).is_none() {
+            let is_system = col2_runs
+                .iter()
+                .filter_map(run_browse_id)
+                .any(|id| id.starts_with("FEmusic_"));
+            if !is_system {
+                album = Some(text);
+            }
+        }
+    }
+
+    if duration_ms.is_none()
+        && let Some(fixed_runs) = renderer
+            .get("fixedColumns")
+            .and_then(Value::as_array)
+            .and_then(|cols| cols.first())
+            .and_then(|col| col.get("musicResponsiveListItemFixedColumnRenderer"))
+            .and_then(|inner| inner.get("text"))
+            .and_then(|text| text.get("runs"))
+            .and_then(Value::as_array)
+    {
+        let text = join_runs_text(fixed_runs);
+        duration_ms = parse_duration_ms(&text);
+    }
+
+    let video_type = extract_music_video_type(renderer, title_runs);
+    let kind = match video_type.as_deref() {
+        Some("MUSIC_VIDEO_TYPE_ATV") => TrackKind::Song,
+        Some("MUSIC_VIDEO_TYPE_OMV") | Some("MUSIC_VIDEO_TYPE_UGC") => TrackKind::Video,
+        Some("MUSIC_VIDEO_TYPE_PODCAST_EPISODE") => TrackKind::Episode,
+        _ => match type_hint {
+            Some(kind) => kind,
+            None if album.is_some() => TrackKind::Song,
+            None => TrackKind::Unknown,
+        },
+    };
+
+    Some(Track {
+        key,
+        title,
+        artists,
+        album,
+        duration_ms,
+        isrc: None,
+        kind,
+        added_at: None,
+    })
+}
+
+fn flex_column_runs(column: &Value) -> Option<&Vec<Value>> {
+    column
+        .get("musicResponsiveListItemFlexColumnRenderer")
+        .and_then(|inner| inner.get("text"))
+        .and_then(|text| text.get("runs"))
+        .and_then(Value::as_array)
+}
+
+fn extract_video_id<'a>(renderer: &'a Value, title_runs: &'a [Value]) -> Option<&'a str> {
+    renderer
+        .get("playlistItemData")
+        .and_then(|v| v.get("videoId"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .or_else(|| {
+            watch_endpoint(renderer.get("navigationEndpoint"))
+                .and_then(|ep| ep.get("videoId"))
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+        })
+        .or_else(|| {
+            overlay_watch_endpoint(renderer)
+                .and_then(|ep| ep.get("videoId"))
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+        })
+        .or_else(|| {
+            title_runs.iter().find_map(|run| {
+                watch_endpoint(run.get("navigationEndpoint"))
+                    .and_then(|ep| ep.get("videoId"))
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+            })
+        })
+}
+
+fn extract_music_video_type(renderer: &Value, title_runs: &[Value]) -> Option<String> {
+    let from_endpoint = |ep: Option<&Value>| -> Option<String> {
+        ep?.get("watchEndpointMusicSupportedConfigs")
+            .and_then(|v| v.get("watchEndpointMusicConfig"))
+            .and_then(|v| v.get("musicVideoType"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
+
+    from_endpoint(watch_endpoint(renderer.get("navigationEndpoint")))
+        .or_else(|| from_endpoint(overlay_watch_endpoint(renderer)))
+        .or_else(|| {
+            title_runs
+                .iter()
+                .find_map(|run| from_endpoint(watch_endpoint(run.get("navigationEndpoint"))))
+        })
+}
+
+fn watch_endpoint(navigation: Option<&Value>) -> Option<&Value> {
+    navigation?.get("watchEndpoint")
+}
+
+fn overlay_watch_endpoint(renderer: &Value) -> Option<&Value> {
+    renderer
+        .get("overlay")
+        .and_then(|v| v.get("musicItemThumbnailOverlayRenderer"))
+        .and_then(|v| v.get("content"))
+        .and_then(|v| v.get("musicPlayButtonRenderer"))
+        .and_then(|v| v.get("playNavigationEndpoint"))
+        .and_then(|v| v.get("watchEndpoint"))
+}
+
+fn run_browse_id(run: &Value) -> Option<&str> {
+    run.get("navigationEndpoint")
+        .and_then(|v| v.get("browseEndpoint"))
+        .and_then(|v| v.get("browseId"))
+        .and_then(Value::as_str)
+}
+
+fn join_runs_text(runs: &[Value]) -> String {
+    let mut out = String::new();
+    for run in runs {
+        if let Some(text) = run.get("text").and_then(Value::as_str) {
+            out.push_str(text);
+        }
+    }
+    out
+}
+
+fn split_bullet_runs(runs: &[Value]) -> Vec<Vec<Value>> {
+    let mut groups = Vec::new();
+    let mut current = Vec::new();
+    for run in runs {
+        let text = run.get("text").and_then(Value::as_str).unwrap_or_default();
+        if text.trim() == "•" {
+            if !current.is_empty() {
+                groups.push(current);
+                current = Vec::new();
+            }
+        } else {
+            current.push(run.clone());
+        }
+    }
+    if !current.is_empty() {
+        groups.push(current);
+    }
+    groups
+}
+
+fn is_artist_separator(text: &str) -> bool {
+    matches!(
+        text.trim().to_ascii_lowercase().as_str(),
+        "&" | "," | "and" | "x" | "feat." | "ft."
+    )
+}
+
+fn split_artist_texts(runs: &[Value]) -> Vec<String> {
+    let mut out = Vec::new();
+    for run in runs {
+        let text = run
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        if text.is_empty() || is_artist_separator(text) {
+            continue;
+        }
+        out.push(text.to_string());
+    }
+    out
+}
+
+fn push_unique(target: &mut Vec<String>, value: &str) {
+    if !target.iter().any(|existing| existing == value) {
+        target.push(value.to_string());
+    }
+}
+
+fn classify_type_label(text: &str) -> Option<TrackKind> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "song" | "노래" => Some(TrackKind::Song),
+        "video" | "동영상" => Some(TrackKind::Video),
+        "episode" | "에피소드" => Some(TrackKind::Episode),
+        _ => None,
+    }
+}
+
+fn is_ignored_label(text: &str) -> bool {
+    matches!(
+        text.trim().to_ascii_lowercase().as_str(),
+        "single"
+            | "ep"
+            | "album"
+            | "playlist"
+            | "artist"
+            | "podcast"
+            | "싱글"
+            | "앨범"
+            | "재생목록"
+    )
+}
+
+fn is_stats_token(text: &str) -> bool {
+    let lower = text.trim().to_ascii_lowercase();
+    lower.ends_with(" views")
+        || lower.ends_with(" view")
+        || lower.ends_with(" plays")
+        || lower.ends_with(" play")
+        || lower.contains("조회수")
+        || lower.contains("재생 ")
+}
+
+fn collect_playlists(node: &Value, out: &mut Vec<(String, String)>, seen: &mut HashSet<String>) {
+    match node {
+        Value::Object(map) => {
+            if let Some(renderer) = map.get("musicTwoRowItemRenderer") {
+                if let Some((id, title)) = parse_two_row_playlist(renderer)
+                    && seen.insert(id.clone())
+                {
+                    out.push((id, title));
+                }
+                return;
+            }
+            if let Some(renderer) = map.get("musicResponsiveListItemRenderer") {
+                if let Some((id, title)) = parse_list_playlist(renderer)
+                    && seen.insert(id.clone())
+                {
+                    out.push((id, title));
+                }
+                return;
+            }
+            for value in map.values() {
+                collect_playlists(value, out, seen);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_playlists(item, out, seen);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn normalize_playlist_id(raw_browse_id: &str) -> Option<String> {
+    let stripped = raw_browse_id
+        .strip_prefix("VL")
+        .unwrap_or(raw_browse_id)
+        .trim();
+    if stripped.is_empty()
+        || stripped == "LM"
+        || stripped == "SE"
+        || stripped.starts_with("FEmusic_")
+        || stripped.starts_with("FE")
+    {
+        return None;
+    }
+    Some(stripped.to_string())
+}
+
+fn parse_two_row_playlist(renderer: &Value) -> Option<(String, String)> {
+    let browse_id = renderer
+        .get("navigationEndpoint")
+        .and_then(|v| v.get("browseEndpoint"))
+        .and_then(|v| v.get("browseId"))
+        .and_then(Value::as_str)
+        .or_else(|| {
+            renderer
+                .get("title")
+                .and_then(|v| v.get("runs"))
+                .and_then(Value::as_array)
+                .and_then(|runs| runs.first())
+                .and_then(run_browse_id)
+        })?;
+    let id = normalize_playlist_id(browse_id)?;
+    let title = renderer
+        .get("title")
+        .and_then(|t| {
+            t.get("simpleText")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| {
+                    t.get("runs")
+                        .and_then(Value::as_array)
+                        .map(|runs| join_runs_text(runs))
+                })
+        })
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if title.is_empty() {
+        return None;
+    }
+    Some((id, title))
+}
+
+fn parse_list_playlist(renderer: &Value) -> Option<(String, String)> {
+    let browse_id = renderer
+        .get("navigationEndpoint")
+        .and_then(|v| v.get("browseEndpoint"))
+        .and_then(|v| v.get("browseId"))
+        .and_then(Value::as_str)?;
+    let id = normalize_playlist_id(browse_id)?;
+    let title = renderer
+        .get("flexColumns")
+        .and_then(Value::as_array)
+        .and_then(|cols| cols.first())
+        .and_then(flex_column_runs)
+        .map(|runs| join_runs_text(runs))
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if title.is_empty() {
+        return None;
+    }
+    Some((id, title))
+}
+
+async fn ensure_ytmusic_page(cdp: &mut CdpClient) -> Result<(), AppError> {
+    let href = cdp
+        .evaluate("location.href")
+        .await
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_default();
+    if !href.starts_with(YOUTUBE_MUSIC_ORIGIN) {
+        cdp.navigate(YOUTUBE_MUSIC_URL).await.map_err(cdp_error)?;
+        let after = cdp
+            .evaluate("location.href")
+            .await
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_string))
+            .unwrap_or_default();
+        if after.contains("accounts.google.com") {
+            return Err(AppError::Auth(
+                "YouTube Music에 로그인이 필요합니다. Chrome에서 music.youtube.com에 로그인한 뒤 다시 실행하세요."
+                    .to_string(),
+            ));
+        }
+    }
+    cdp.wait_for_ytcfg().await.map_err(cdp_error)?;
+    Ok(())
+}
+
+async fn send_ytmusic_js(
+    cdp: &mut CdpClient,
+    script: &str,
+    options: &YtMusicReadOptions,
+    label: &str,
+) -> Result<Value, AppError> {
+    let mut attempt = 0u32;
+    let response = loop {
+        let value = cdp.evaluate(script).await.map_err(cdp_error)?;
+        let resp = page::response_from(value).map_err(cdp_error)?;
+        ensure_auth_error(&resp)?;
+        let retryable = resp.is_rate_limited() || resp.is_server_error();
+        if !retryable || attempt >= MAX_RETRIES {
+            break resp;
+        }
+        let backoff_ms = options
+            .retry_base_ms
+            .saturating_mul(2u64.saturating_pow(attempt));
+        if backoff_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+        }
+        attempt += 1;
+    };
+
+    if response.is_rate_limited() || response.is_server_error() {
+        return Err(AppError::Partial(format!(
+            "{label}: 요청이 제한되었거나 일시적 서버 오류입니다(HTTP {}). 잠시 후 다시 실행하세요.",
+            response.status
+        )));
+    }
+    if !response.ok {
+        let detail = if !response.error.is_empty() {
+            clip(&response.error)
+        } else {
+            clip(&response.body)
+        };
+        return Err(AppError::Config(format!(
+            "{label}: 요청 실패(HTTP {}) — {detail}",
+            response.status
+        )));
+    }
+
+    let parsed = response.json().ok_or_else(|| {
+        AppError::Config(format!(
+            "{label}: JSON 응답을 해석할 수 없습니다 — {}",
+            clip(&response.body)
+        ))
+    })?;
+
+    if let Some(error) = parsed.get("error").filter(|v| v.is_object()) {
+        let status = error
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let code = error.get("code").and_then(Value::as_u64).unwrap_or(0);
+        if status == "UNAUTHENTICATED" || matches!(code, 401 | 403) {
+            return Err(AppError::Auth(format!(
+                "{label}: YouTube Music 브라우저 세션이 만료되었거나 권한이 없습니다({status} {code}). Chrome에서 다시 로그인하세요."
+            )));
+        }
+    }
+
+    Ok(parsed)
+}
+
+async fn pace(options: &YtMusicReadOptions, jitter: &mut Jitter) {
+    let wait_ms = options.delay_ms.saturating_add(
+        jitter
+            .duration(Duration::from_millis(options.jitter_ms))
+            .as_millis() as u64,
+    );
+    if wait_ms > 0 {
+        tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+    }
+}
+
+async fn browse_track_list(
+    cdp: &mut CdpClient,
+    browse_id: &str,
+    options: &YtMusicReadOptions,
+    jitter: &mut Jitter,
+    label: &str,
+) -> Result<Vec<Track>, AppError> {
+    let mut tracks = Vec::new();
+    let mut seen_ids = HashSet::new();
+    let mut seen_tokens = HashSet::new();
+    let mut continuation: Option<String> = None;
+
+    for page_index in 0..options.max_pages.max(1) {
+        if page_index > 0 {
+            pace(options, jitter).await;
+        }
+        let script = ytmusic_browse_js(browse_id, continuation.as_deref());
+        let json = send_ytmusic_js(cdp, &script, options, label).await?;
+        let (page_tracks, next) = parse_track_list_response(&json);
+        for track in page_tracks {
+            if seen_ids.insert(track.key.id().to_string()) {
+                tracks.push(track);
+            }
+        }
+        match next {
+            Some(token) if seen_tokens.insert(token.clone()) => continuation = Some(token),
+            _ => break,
+        }
+    }
+    Ok(tracks)
+}
+
+/// YouTube Music에서 곡을 검색한다.
+pub async fn search_ytmusic(
+    cdp: &mut CdpClient,
+    query: &str,
+    options: &YtMusicReadOptions,
+) -> Result<Vec<Track>, AppError> {
+    ensure_ytmusic_page(cdp).await?;
+    let script = ytmusic_search_js(query, Some(YTMUSIC_SONGS_SEARCH_PARAMS));
+    let json = send_ytmusic_js(cdp, &script, options, "YouTube Music 검색").await?;
+    Ok(parse_search_response(&json))
+}
+
+/// YouTube Music 좋아요 곡 목록을 끝까지 읽는다.
+pub async fn read_ytmusic_liked(
+    cdp: &mut CdpClient,
+    options: &YtMusicReadOptions,
+) -> Result<Vec<Track>, AppError> {
+    ensure_ytmusic_page(cdp).await?;
+    let mut jitter = Jitter::with_seed(options.seed);
+    browse_track_list(
+        cdp,
+        YTMUSIC_LIKED_BROWSE_ID,
+        options,
+        &mut jitter,
+        "YouTube Music 좋아요 곡",
+    )
+    .await
+}
+
+async fn read_ytmusic_playlist_refs(
+    cdp: &mut CdpClient,
+    options: &YtMusicReadOptions,
+    jitter: &mut Jitter,
+) -> Result<Vec<(String, String)>, AppError> {
+    let mut refs = Vec::new();
+    let mut seen_ids = HashSet::new();
+    let mut seen_tokens = HashSet::new();
+    let mut continuation: Option<String> = None;
+
+    for page_index in 0..options.max_pages.max(1) {
+        if page_index > 0 {
+            pace(options, jitter).await;
+        }
+        let script = ytmusic_browse_js(YTMUSIC_PLAYLISTS_BROWSE_ID, continuation.as_deref());
+        let json =
+            send_ytmusic_js(cdp, &script, options, "YouTube Music 플레이리스트 목록").await?;
+        let (page_refs, next) = parse_playlist_list_response(&json);
+        for (id, title) in page_refs {
+            if seen_ids.insert(id.clone()) {
+                refs.push((id, title));
+            }
+        }
+        match next {
+            Some(token) if seen_tokens.insert(token.clone()) => continuation = Some(token),
+            _ => break,
+        }
+    }
+    Ok(refs)
+}
+
+async fn read_ytmusic_playlists_with_skipped(
+    cdp: &mut CdpClient,
+    options: &YtMusicReadOptions,
+    jitter: &mut Jitter,
+) -> Result<(Vec<Playlist>, Vec<SkippedPlaylist>), AppError> {
+    ensure_ytmusic_page(cdp).await?;
+    let refs = read_ytmusic_playlist_refs(cdp, options, jitter).await?;
+    let mut playlists = Vec::with_capacity(refs.len());
+    let mut skipped = Vec::new();
+
+    for (playlist_id, title) in refs {
+        pace(options, jitter).await;
+        let browse_id = if playlist_id.starts_with("VL") {
+            playlist_id.clone()
+        } else {
+            format!("VL{playlist_id}")
+        };
+        let label = format!("YouTube Music 플레이리스트 '{title}'");
+        match browse_track_list(cdp, &browse_id, options, jitter, &label).await {
+            Ok(items) => playlists.push(Playlist {
+                id: playlist_id,
+                title,
+                description: None,
+                owner_id: None,
+                is_owned: true,
+                items,
+            }),
+            Err(error @ AppError::Auth(_)) | Err(error @ AppError::Partial(_)) => {
+                return Err(error);
+            }
+            Err(error) => skipped.push(SkippedPlaylist {
+                id: playlist_id,
+                title,
+                reason: error.to_string(),
+            }),
+        }
+    }
+
+    Ok((playlists, skipped))
+}
+
+/// YouTube Music 플레이리스트 목록과 각 플레이리스트의 곡을 읽는다.
+pub async fn read_ytmusic_playlists(
+    cdp: &mut CdpClient,
+    options: &YtMusicReadOptions,
+) -> Result<Vec<Playlist>, AppError> {
+    let mut jitter = Jitter::with_seed(options.seed);
+    let (playlists, _skipped) =
+        read_ytmusic_playlists_with_skipped(cdp, options, &mut jitter).await?;
+    Ok(playlists)
+}
+
+/// YouTube Music 라이브러리 스냅샷(좋아요 곡 + 플레이리스트)을 읽는다.
+pub async fn read_ytmusic_library(
+    cdp: &mut CdpClient,
+    options: &YtMusicReadOptions,
+    now: DateTime<Utc>,
+) -> Result<LibrarySnapshot, AppError> {
+    ensure_ytmusic_page(cdp).await?;
+    let mut jitter = Jitter::with_seed(options.seed);
+
+    let raw_likes = browse_track_list(
+        cdp,
+        YTMUSIC_LIKED_BROWSE_ID,
+        options,
+        &mut jitter,
+        "YouTube Music 좋아요 곡",
+    )
+    .await?;
+
+    let mut unsupported_count = 0usize;
+    let mut likes = Vec::with_capacity(raw_likes.len());
+    for track in raw_likes {
+        if track.is_supported() {
+            likes.push(track);
+        } else {
+            unsupported_count += 1;
+        }
+    }
+
+    pace(options, &mut jitter).await;
+    let (raw_playlists, skipped_playlists) =
+        read_ytmusic_playlists_with_skipped(cdp, options, &mut jitter).await?;
+
+    let mut playlists = Vec::with_capacity(raw_playlists.len());
+    for mut playlist in raw_playlists {
+        let mut supported_items = Vec::with_capacity(playlist.items.len());
+        for track in playlist.items {
+            if track.is_supported() {
+                supported_items.push(track);
+            } else {
+                unsupported_count += 1;
+            }
+        }
+        playlist.items = supported_items;
+        playlists.push(playlist);
+    }
+
+    Ok(LibrarySnapshot {
+        service: Service::YtMusic,
+        fetched_at: now,
+        likes,
+        playlists,
+        unsupported_count,
+        skipped_playlists,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn js_builders_embed_origin_sapisidhash_and_no_anti_detection() {
+        let search = ytmusic_search_js("아이유 밤편지", Some(YTMUSIC_SONGS_SEARCH_PARAMS));
+        assert!(search.contains("https://music.youtube.com"));
+        assert!(search.contains("/youtubei/v1/search"));
+        assert!(search.contains("SAPISIDHASH"));
+        assert!(search.contains("INNERTUBE_API_KEY"));
+        assert!(search.contains("INNERTUBE_CONTEXT"));
+        assert!(search.contains("아이유 밤편지"));
+        assert!(search.contains(YTMUSIC_SONGS_SEARCH_PARAMS));
+        assert!(
+            !search.contains("navigator.webdriver"),
+            "자동화 탐지 우회 코드는 넣지 않는다"
+        );
+
+        let search_no_params = ytmusic_search_js("hello \"world\"", None);
+        assert!(search_no_params.contains(r#"hello \"world\""#));
+        assert!(!search_no_params.contains("params:"));
+
+        let browse = ytmusic_browse_js(YTMUSIC_LIKED_BROWSE_ID, Some("CONT_1"));
+        assert!(browse.contains("/youtubei/v1/browse"));
+        assert!(browse.contains(YTMUSIC_LIKED_BROWSE_ID));
+        assert!(browse.contains("CONT_1"));
+    }
+
+    #[test]
+    fn parse_duration_ms_handles_valid_and_invalid_inputs() {
+        assert_eq!(parse_duration_ms("3:45"), Some(225_000));
+        assert_eq!(parse_duration_ms("0:59"), Some(59_000));
+        assert_eq!(parse_duration_ms("1:02:30"), Some(3_750_000));
+        assert_eq!(parse_duration_ms(" 10:00 "), Some(600_000));
+        assert_eq!(parse_duration_ms("65:10"), Some(3_910_000));
+
+        assert_eq!(parse_duration_ms(""), None);
+        assert_eq!(parse_duration_ms("3:"), None);
+        assert_eq!(parse_duration_ms(":45"), None);
+        assert_eq!(parse_duration_ms("3:60"), None);
+        assert_eq!(parse_duration_ms("1:60:00"), None);
+        assert_eq!(parse_duration_ms("1:02:60"), None);
+        assert_eq!(parse_duration_ms("1:02:03:04"), None);
+        assert_eq!(parse_duration_ms("3m45s"), None);
+        assert_eq!(parse_duration_ms("12M views"), None);
+    }
+
+    #[test]
+    fn parse_search_response_distinguishes_song_and_video_and_dedups() {
+        let fixture = json!({
+            "contents": {
+                "tabbedSearchResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [{
+                                        "musicShelfRenderer": {
+                                            "contents": [
+                                                {
+                                                    "musicResponsiveListItemRenderer": {
+                                                        "playlistItemData": { "videoId": "SONG_ID_001" },
+                                                        "flexColumns": [
+                                                            {
+                                                                "musicResponsiveListItemFlexColumnRenderer": {
+                                                                    "text": {
+                                                                        "runs": [{
+                                                                            "text": "Sample Song",
+                                                                            "navigationEndpoint": {
+                                                                                "watchEndpoint": {
+                                                                                    "videoId": "SONG_ID_001",
+                                                                                    "watchEndpointMusicSupportedConfigs": {
+                                                                                        "watchEndpointMusicConfig": {
+                                                                                            "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"
+                                                                                        }
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }]
+                                                                    }
+                                                                }
+                                                            },
+                                                            {
+                                                                "musicResponsiveListItemFlexColumnRenderer": {
+                                                                    "text": {
+                                                                        "runs": [
+                                                                            { "text": "Song" },
+                                                                            { "text": " • " },
+                                                                            {
+                                                                                "text": "Artist One",
+                                                                                "navigationEndpoint": {
+                                                                                    "browseEndpoint": { "browseId": "UC_ARTIST_1" }
+                                                                                }
+                                                                            },
+                                                                            { "text": " & " },
+                                                                            {
+                                                                                "text": "Artist Two",
+                                                                                "navigationEndpoint": {
+                                                                                    "browseEndpoint": { "browseId": "UC_ARTIST_2" }
+                                                                                }
+                                                                            },
+                                                                            { "text": " • " },
+                                                                            {
+                                                                                "text": "Sample Album",
+                                                                                "navigationEndpoint": {
+                                                                                    "browseEndpoint": { "browseId": "MPREb_ALBUM_1" }
+                                                                                }
+                                                                            },
+                                                                            { "text": " • " },
+                                                                            { "text": "3:45" }
+                                                                        ]
+                                                                    }
+                                                                }
+                                                            }
+                                                        ]
+                                                    }
+                                                },
+                                                {
+                                                    "musicResponsiveListItemRenderer": {
+                                                        "overlay": {
+                                                            "musicItemThumbnailOverlayRenderer": {
+                                                                "content": {
+                                                                    "musicPlayButtonRenderer": {
+                                                                        "playNavigationEndpoint": {
+                                                                            "watchEndpoint": {
+                                                                                "videoId": "VIDEO_ID_02",
+                                                                                "watchEndpointMusicSupportedConfigs": {
+                                                                                    "watchEndpointMusicConfig": {
+                                                                                        "musicVideoType": "MUSIC_VIDEO_TYPE_OMV"
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        },
+                                                        "flexColumns": [
+                                                            {
+                                                                "musicResponsiveListItemFlexColumnRenderer": {
+                                                                    "text": { "runs": [{ "text": "Sample Song (Official Video)" }] }
+                                                                }
+                                                            },
+                                                            {
+                                                                "musicResponsiveListItemFlexColumnRenderer": {
+                                                                    "text": {
+                                                                        "runs": [
+                                                                            { "text": "Artist One" },
+                                                                            { "text": " • " },
+                                                                            { "text": "12M views" },
+                                                                            { "text": " • " },
+                                                                            { "text": "4:02" }
+                                                                        ]
+                                                                    }
+                                                                }
+                                                            }
+                                                        ]
+                                                    }
+                                                },
+                                                {
+                                                    "musicResponsiveListItemRenderer": {
+                                                        "playlistItemData": { "videoId": "SONG_ID_001" },
+                                                        "flexColumns": [{
+                                                            "musicResponsiveListItemFlexColumnRenderer": {
+                                                                "text": { "runs": [{ "text": "Duplicate Song" }] }
+                                                            }
+                                                        }]
+                                                    }
+                                                },
+                                                {
+                                                    "musicResponsiveListItemRenderer": {
+                                                        "playlistItemData": { "videoId": "bad id!" },
+                                                        "flexColumns": [{
+                                                            "musicResponsiveListItemFlexColumnRenderer": {
+                                                                "text": { "runs": [{ "text": "Invalid Track" }] }
+                                                            }
+                                                        }]
+                                                    }
+                                                }
+                                            ]
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+
+        let tracks = parse_search_response(&fixture);
+        assert_eq!(tracks.len(), 2);
+
+        assert_eq!(tracks[0].key.to_string(), "ytmusic:SONG_ID_001");
+        assert_eq!(tracks[0].title, "Sample Song");
+        assert_eq!(tracks[0].artists, vec!["Artist One", "Artist Two"]);
+        assert_eq!(tracks[0].album.as_deref(), Some("Sample Album"));
+        assert_eq!(tracks[0].duration_ms, Some(225_000));
+        assert_eq!(tracks[0].kind, TrackKind::Song);
+
+        assert_eq!(tracks[1].key.to_string(), "ytmusic:VIDEO_ID_02");
+        assert_eq!(tracks[1].title, "Sample Song (Official Video)");
+        assert_eq!(tracks[1].artists, vec!["Artist One"]);
+        assert_eq!(tracks[1].album, None);
+        assert_eq!(tracks[1].duration_ms, Some(242_000));
+        assert_eq!(tracks[1].kind, TrackKind::Video);
+    }
+
+    #[test]
+    fn parse_playlist_list_response_strips_vl_and_skips_system_cards() {
+        let fixture = json!({
+            "contents": {
+                "gridRenderer": {
+                    "items": [
+                        {
+                            "musicTwoRowItemRenderer": {
+                                "title": { "runs": [{ "text": "Liked Music" }] },
+                                "navigationEndpoint": { "browseEndpoint": { "browseId": "VLLM" } }
+                            }
+                        },
+                        {
+                            "musicTwoRowItemRenderer": {
+                                "title": { "runs": [{ "text": "New Releases" }] },
+                                "navigationEndpoint": { "browseEndpoint": { "browseId": "FEmusic_new_releases" } }
+                            }
+                        },
+                        {
+                            "musicTwoRowItemRenderer": {
+                                "title": { "runs": [{ "text": "Morning Coffee" }] },
+                                "navigationEndpoint": { "browseEndpoint": { "browseId": "VLPL_COFFEE_1" } }
+                            }
+                        },
+                        {
+                            "musicResponsiveListItemRenderer": {
+                                "navigationEndpoint": { "browseEndpoint": { "browseId": "PL_DRIVE_2" } },
+                                "flexColumns": [{
+                                    "musicResponsiveListItemFlexColumnRenderer": {
+                                        "text": { "runs": [{ "text": "Night Drive" }] }
+                                    }
+                                }]
+                            }
+                        }
+                    ],
+                    "continuations": [{
+                        "nextContinuationData": { "continuation": "NEXT_PL_TOKEN" }
+                    }]
+                }
+            }
+        });
+
+        let (playlists, next) = parse_playlist_list_response(&fixture);
+        assert_eq!(
+            playlists,
+            vec![
+                ("PL_COFFEE_1".to_string(), "Morning Coffee".to_string()),
+                ("PL_DRIVE_2".to_string(), "Night Drive".to_string()),
+            ]
+        );
+        assert_eq!(next.as_deref(), Some("NEXT_PL_TOKEN"));
+    }
+
+    #[test]
+    fn ensure_auth_error_detects_401_403_and_unauthenticated() {
+        let ok = PageResponse {
+            ok: true,
+            status: 200,
+            body: "{}".into(),
+            error: String::new(),
+            truncated: false,
+        };
+        assert!(ensure_auth_error(&ok).is_ok());
+
+        for status in [401, 403] {
+            let err = ensure_auth_error(&PageResponse {
+                ok: false,
+                status,
+                body: String::new(),
+                error: String::new(),
+                truncated: false,
+            })
+            .expect_err("인증 오류여야 한다");
+            assert_eq!(err.exit_code(), 3);
+        }
+
+        let unauth = ensure_auth_error(&PageResponse {
+            ok: false,
+            status: 400,
+            body: r#"{"error":{"status":"UNAUTHENTICATED"}}"#.into(),
+            error: String::new(),
+            truncated: false,
+        })
+        .expect_err("UNAUTHENTICATED는 인증 오류여야 한다");
+        assert_eq!(unauth.exit_code(), 3);
+    }
+}
