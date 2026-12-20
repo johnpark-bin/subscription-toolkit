@@ -8,5 +8,6 @@ pub mod config;
 pub mod error;
 pub mod history;
 pub mod migrate;
+pub mod music;
 pub mod paths;
 pub mod youtube;
