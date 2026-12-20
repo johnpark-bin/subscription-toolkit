@@ -38,7 +38,7 @@
 | T3 | Spotify 클라이언트(읽기·검색·쓰기)와 오류 매핑 | T2 | 완료 |
 | T4 | Spotify 내보내기 파일 파서 | T1 | 완료 |
 | T5 | 브라우저 YouTube Music 읽기·검색 | T0, T1 | 완료 |
-| T6 | 저장소(스냅샷·쌍·검토)와 `pull`·`match`·`review` 명령 | T1, T3, T4, T5 | 대기 |
+| T6 | 저장소(스냅샷·쌍·검토)와 `pull`·`match`·`review` 명령 | T1, T3, T4, T5 | 완료 |
 | T7 | `plan`·`push --to ytmusic`(YouTube API, journal·쿼터) | T6 | 대기 |
 | T8 | `plan`·`push --to spotify` | T6 | 대기 |
 | T9 | `status`, 보관 정리, `purge` 확장 | T7, T8 | 대기 |
@@ -91,7 +91,7 @@
 
 - 할 일: `data/music/` 파일(스펙 9장), `stk music pull|match|review list|review apply`와 `--json` 출력. `cli.rs`에는 정의와 라우팅만 둔다.
 - 완료 조건: 수용 기준 3, 4, 6, 7. 중단 후 재실행 시 이어서 진행함을 테스트한다. 파일 권한과 원자적 쓰기를 확인한다.
-- 검증 근거: (완료 시 기록)
+- 검증 근거: `./build.sh test --platform macos --type lint` 통과, `tests/cli.rs` 19건 통과, `tests/music_cli.rs` 3건 통과(토큰 없음 종료 코드 3, `pull --export`, `review apply` 부분 실패 종료 코드 5·멱등 재적용, `match --to spotify` 2회 실행 시 2회차 검색 0건). `stk music auth login|status|logout` CLI 라우팅도 함께 연결.
 - 남은 쟁점: 없음.
 
 ### T7. `plan`·`push --to ytmusic`
@@ -136,6 +136,6 @@
 - 기준선(변경 전 `./build.sh test --platform macos` 결과): 통과 — `lint`, `unit` 69, `integration` 110(`auth` 8, `browser_cdp` 22, `build_entry` 9, `cli` 19, `executor` 6, `history` 13, `http_contract` 14, `likes` 4, `playlists` 5, `reconcile_api` 4, `subscriptions` 6), `doc` 0(실패 0). Linux/Windows는 현재 호스트에서 미실행.
 - 진행 중인 작업과 브랜치: 없음
 - 병합되지 않은 브랜치·worktree: 없음
-- 다음에 할 일: T6 (저장소 및 `pull`·`match`·`review` 명령 + `auth` CLI 배선)
+- 다음에 할 일: T7 (`plan`·`push --to ytmusic`) 및 T8 (`plan`·`push --to spotify`)
 - 사용자 확인 대기: 없음
 - 미실행 검증과 사유: 로그인된 Chrome(`127.0.0.1:9222`)과 Spotify 개발자 앱·내보내기 실파일 미제공으로 T0 실세션 확인 미실행(스펙 13장 O1·O2 이관).
