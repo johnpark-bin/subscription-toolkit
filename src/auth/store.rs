@@ -132,11 +132,11 @@ mod tests {
         let token = sample_token();
 
         store.save(Account::Source, &token).expect("저장 실패");
-        let path = store.path(Account::Source);
 
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            let path = store.path(Account::Source);
             fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("권한 변경 실패");
             assert_eq!(
                 fs::metadata(&path)
