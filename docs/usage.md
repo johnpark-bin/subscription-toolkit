@@ -36,8 +36,8 @@ stk music pull --from <spotify|ytmusic> [--export <dir|zip>] [--port 9222] [--de
 stk music match --to <spotify|ytmusic> [--port 9222] [--limit N] [--delay-ms 1500] [--jitter-ms 500] [--json]
 stk music review list --to <spotify|ytmusic> [--json]
 stk music review apply --file <path|-> [--json]
-stk music plan --to <spotify|ytmusic> [--types likes,playlists] [--playlist <id|제목>]... [--account target] [--json]
-stk music push --to <spotify|ytmusic> [--types likes,playlists] [--playlist <id|제목>]... [--limit N] [--budget N] [--account target] [--dry-run] [--yes] [--json]
+stk music plan --to <spotify|ytmusic> [--types likes,playlists] [--playlist <id|제목>]... [--account target] [--via api|browser] [--json]
+stk music push --to <spotify|ytmusic> [--types likes,playlists] [--playlist <id|제목>]... [--limit N] [--budget N] [--account target] [--via api|browser] [--port 9222] [--delay-ms 3000] [--jitter-ms 1500] [--dry-run] [--yes] [--json]
 stk music status [--json]
 
 stk purge [--tokens] [--yes]
@@ -140,12 +140,14 @@ data/.lock                 동시 실행 방지 잠금
 stk music auth login --client-id <SPOTIFY_CLIENT_ID>
 stk music auth status --json
 
-# 2. 원본 라이브러리 읽기 (--export 지정 시 네트워크 미사용)
+# 2. 원본·대상 라이브러리 읽기 (--export 지정 시 네트워크 미사용)
 stk music pull --from spotify --export ~/Downloads/my_spotify_data.zip --json
 # 또는 Web API: stk music pull --from spotify --json
-# 역방향: stk music pull --from ytmusic --port 9222 --json
+# 대상이 이미 가진 음악을 이용해 매핑을 줄이려면 대상 스냅샷도 먼저 읽는다(CDP)
+stk music pull --from ytmusic --port 9222 --json
 
 # 3. 후보 검색·점수화 (중단 후 재실행 시 이어서 진행)
+#    대상 스냅샷이 있으면 먼저 그 안에서 자동 확정하고, 쌍이 없거나 애매한 곡만 검색한다.
 stk music match --to ytmusic --port 9222 --limit 20 --json
 
 # 4. 애매한 곡 외부 판정 반영
@@ -154,8 +156,10 @@ stk music review list --to ytmusic --json > review.json
 stk music review apply --file decisions.json --json
 
 # 5. 계획 확인(쓰기 없음) 후 실행(추가 전용)
-stk music plan --to ytmusic --json
-stk music push --to ytmusic --yes --json
+#    --via browser: 저장된 YouTube Music 스냅샷 기준 계획 + CDP 쓰기(쿼터 미사용)
+stk music plan --to ytmusic --via browser --json
+stk music push --to ytmusic --via browser --port 9222 --yes --json
+#    기본값(--via api)은 기존 YouTube Data API·쿼터 장부 경로다.
 
 # 6. 진행 상태 확인
 stk music status --json
@@ -163,10 +167,10 @@ stk music status --json
 
 모든 `stk music ... --json` 출력 최상위에는 `schema_version`(정수, 현재 `1`)이 포함된다.
 
-- `match`: `searched`, `auto_matched`, `review`, `unmatched`, `already_paired`, `remaining`
+- `match`: `searched`, `local_matched`, `auto_matched`, `review`, `unmatched`, `already_paired`, `remaining` (`local_matched`는 대상 라이브러리 스냅샷만으로 자동 확정해 검색을 생략한 수)
 - `review list`: `to`, `items[].{source, state, candidates[].{key, title, artists, album?, duration_ms?, kind, score, reasons}}`
 - `review apply`: `accepted`, `rejected_count`, `invalid[].{source, reason}`(하나라도 거부되면 종료 코드 `5`)
-- `plan`: `to`, `likes_to_add`, `playlists_to_create`, `items_to_add`, `skipped_no_pair`, `skipped_review`, `quota?`, `warnings?`
+- `plan`: `to`, `likes_to_add`, `playlists_to_create`, `items_to_add`, `skipped_no_pair`, `skipped_review`, `quota?`(API 대상 계획에만 포함; `--via browser`는 생략), `warnings?`
 - `push`: `to`, `dry_run`, `likes`, `playlists`, `playlist_items`(각각 `success`, `skipped`, `failed`, `limit_reached`)
 - `status`: `pruned_expired`, `total_pairs`, `to_ytmusic`, `to_spotify`(각각 `has_snapshot`, `total`, `paired`, `review`, `unmatched`, `rejected`, `unsearched`, `remaining_writes`)
 

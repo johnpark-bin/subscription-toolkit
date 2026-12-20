@@ -166,16 +166,22 @@ stk browser watch-later sync --port 9222 --prune --yes   # 대상 전용 항목 
 
 ## YouTube Music (`stk music`)
 
-음악 라이브러리 동기화(`stk music`)는 `music.youtube.com`의 내부 엔드포인트(`/youtubei/v1/search`, `/youtubei/v1/browse`)를 읽기·검색 전용으로 사용한다.
+음악 라이브러리 동기화(`stk music`)는 브라우저 세션에서 `music.youtube.com`의 내부 엔드포인트(`/youtubei/v1/search`, `/youtubei/v1/browse`)로 읽기·검색하고, `--via browser`를 주면 `www.youtube.com`의 Innertube 쓰기(`/youtubei/v1/like/like`, `/youtubei/v1/playlist/create`, `/youtubei/v1/browse/edit_playlist`)로 좋아요·플레이리스트 추가를 수행한다.
 
 ```bash
-stk music pull --from ytmusic --port 9222 --delay-ms 1500 --jitter-ms 500 --json
-stk music match --to ytmusic --port 9222 --limit 20 --delay-ms 1500 --jitter-ms 500 --json
+# 1) 기존 YouTube Music 라이브러리 읽기(좋아요·플레이리스트)
+stk music pull --from ytmusic --port 9222 --json
+# 2) 먼저 저장된 YouTube Music 라이브러리에서 후보를 찾고, 없는 곡만 검색
+stk music match --to ytmusic --port 9222 --json
+# 3) 쓰기 없이 계획 확인 → 브라우저 세션으로 실행(YouTube API 쿼터 미사용)
+stk music plan --to ytmusic --via browser --json
+stk music push --to ytmusic --via browser --port 9222 --delay-ms 3000 --jitter-ms 1500 --yes --json
 ```
 
-- `window.ytcfg`와 `SAPISIDHASH`(`origin: https://music.youtube.com`, `clientName: WEB_REMIX`) 방식을 쓴다. 지문 위장이나 탐지 회피는 넣지 않고 페이싱·429/5xx 재시도(최대 3회)만 적용한다.
-- YouTube Music 쓰기(`stk music push --to ytmusic`)는 브라우저가 아니라 OAuth YouTube Data API를 사용한다.
-- `YTMUSIC_SONGS_SEARCH_PARAMS`와 실제 응답 필드는 로그인된 Chrome 세션(`stk browser check --port 9222`)으로 재확인이 필요하다([스펙 13장](specs/music-sync.md#13-미결-사항)).
+- `window.ytcfg`와 `SAPISIDHASH`, `X-Goog-AuthUser`(`SESSION_INDEX`) 방식을 쓴다. Chrome 프로필에 여러 Google 계정이 로그인돼 있으면 요청마다 현재 세션 인덱스를 헤더로 보내 UI에서 보고 있는 계정으로 동작하게 한다. 계정 확인(`verify_account`)도 `studio.youtube.com/?authuser=<세션 인덱스>`를 연다. 지문 위장이나 탐지 회피는 넣지 않고 페이싱·지터·429/5xx 재시도(최대 3회)만 적용한다.
+- `--via browser`는 대상 상태를 저장된 YouTube Music 스냅샷(`data/music/ytmusic/library.json`, 최대 30일)에서 읽는다. 스냅샷이 없거나 낡았으면 먼저 `stk music pull --from ytmusic`를 실행한다. 실행 전 Google 대상 토큰의 채널과 브라우저 세션 채널이 같은지 확인한다(`--account`에 해당하는 토큰이 있으면).
+- 쓰기에는 YouTube Data API 하루 쿼터를 쓰지 않는다. 대신 journal(`data/journal.jsonl`의 `music:ytmusic:...` 키)로 중복·재실행을 막는다. 기본 페이싱은 요청 사이 3초 + 0~1.5초 지터다.
+- `YTMUSIC_SONGS_SEARCH_PARAMS`와 실제 응답 필드는 로그인된 Chrome 세션으로 확인했다(2026-12-20, WEB_REMIX `search` 응답의 `musicShelfRenderer` 항목). 브라우저 백엔드는 OAuth API 경로(`--via api`, 기본)와 별도이며, 약관·계정 제재 위험은 이 문서의 경계와 같다.
 
 ## 참고
 

@@ -60,7 +60,7 @@
 | 진행/쿼터 | `stk status`, `stk quota show`, `stk quota sync --used <콘솔값>` |
 | 시청기록 | `stk history import --takeout <zip>`, `stk browser history --port 9222 --yes` |
 | 브라우저 세션 | `stk browser check --port 9222`, `stk browser reconcile --target-port 9222` |
-| 음악 동기화 | `stk music pull --from spotify`, `stk music match --to ytmusic`, `stk music push --to ytmusic --yes` |
+| 음악 동기화 | `stk music pull --from spotify`, `stk music pull --from ytmusic --port 9222`, `stk music match --to ytmusic --port 9222`, `stk music push --to ytmusic --via browser --port 9222 --yes` |
 | 정리 | `stk purge [--tokens] --yes` |
 
 전체 옵션, 종료 코드, 쿼터·재개 규칙, 파일 위치는 [docs/usage.md](docs/usage.md)에 있다. 브라우저(CDP) 백엔드는 [docs/browser-mode.md](docs/browser-mode.md), 무인 반복 실행은 [docs/automation.md](docs/automation.md)를 따른다.
