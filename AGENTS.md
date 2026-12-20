@@ -14,7 +14,7 @@
 
 - 구독 계정 관리 기능을 모아 두는 Rust CLI 툴킷이다. 단일 바이너리 `stk`로 제공한다.
 - 첫 기능은 YouTube 계정 이전(구독, 플레이리스트, 좋아요, 시청기록 리포트)이다.
-- 다음 기능은 Spotify ↔ YouTube Music 음악 라이브러리 동기화(`stk music`)다. 범위와 계약은 [docs/specs/music-sync.md](docs/specs/music-sync.md)가 정본이며 아직 구현 전이다.
+- 다음 기능은 Spotify ↔ YouTube Music 음악 라이브러리 동기화(`stk music`)다. 범위와 계약은 [docs/specs/music-sync.md](docs/specs/music-sync.md)가 정본이다.
 - 원본 계정의 데이터는 삭제하지 않는다. 모든 작업은 대상 계정으로의 복사다. 서비스 간 동기화도 추가 전용이며 삭제를 전파하지 않는다.
 - OAuth API 경로(`plan`/`push`/`migrate`)와 브라우저 세션 경로(`browser ...`)를 별도 배선으로 유지한다. 한 기능이 두 경로를 모두 쓰면 단계를 명령으로 나누고, 한 명령은 서비스마다 하나의 백엔드만 쓴다.
 - 프로그램 안에 LLM 호출을 배선하지 않는다. 사람이나 외부 에이전트의 판단이 필요한 단계는 `--json` 출력과 판정 파일 입력으로 주고받는다.

@@ -29,6 +29,17 @@ stk history import --takeout <dir|zip>
 stk history report [--top 20] [--format markdown|json] [--out <path>]
 stk history playlist [--name "시청기록 (이전)"] [--limit N] [--budget 9500] [--dry-run] [--yes]
 
+stk music auth login [--client-id <id>] [--no-browser]
+stk music auth status [--json]
+stk music auth logout
+stk music pull --from <spotify|ytmusic> [--export <dir|zip>] [--port 9222] [--delay-ms 1500] [--jitter-ms 500] [--json]
+stk music match --to <spotify|ytmusic> [--port 9222] [--limit N] [--delay-ms 1500] [--jitter-ms 500] [--json]
+stk music review list --to <spotify|ytmusic> [--json]
+stk music review apply --file <path|-> [--json]
+stk music plan --to <spotify|ytmusic> [--types likes,playlists] [--playlist <id|제목>]... [--account target] [--json]
+stk music push --to <spotify|ytmusic> [--types likes,playlists] [--playlist <id|제목>]... [--limit N] [--budget N] [--account target] [--dry-run] [--yes] [--json]
+stk music status [--json]
+
 stk purge [--tokens] [--yes]
 ```
 
@@ -88,9 +99,14 @@ stdout은 데이터/JSON, stderr는 진행률·로그·오류에 쓴다. 진행�
 client_secret.json         OAuth 데스크톱 클라이언트 설정
 tokens/source.json         원본 계정 토큰(0600)
 tokens/target.json         대상 계정 토큰(0600)
+tokens/spotify.json        Spotify OAuth 토큰(0600, PKCE)
 data/source/snapshot.json  원본 스냅샷(24시간 캐시)
 data/history.json          정규화한 시청기록
 data/watch-later.json      브라우저로 내보낸 Watch Later 목록
+data/music/spotify/library.json  Spotify 라이브러리 스냅샷(30일)
+data/music/ytmusic/library.json  YouTube Music 라이브러리 스냅샷(30일)
+data/music/pairs.json      확정 곡 쌍·거절 판정(메타데이터 제외)
+data/music/review.json     검토 대기 항목(30일)
 data/plan.json             이전 계획
 data/journal.jsonl         실행 journal(재개용)
 data/quota.json            태평양 날짜 기준 쿼터 장부
@@ -109,6 +125,50 @@ data/.lock                 동시 실행 방지 잠금
 | `STK_SOURCE_ACCESS_TOKEN` | 원본 계정 고정 토큰(`STK_ACCESS_TOKEN`보다 우선) |
 | `STK_TARGET_ACCESS_TOKEN` | 대상 계정 고정 토큰(`STK_ACCESS_TOKEN`보다 우선) |
 | `STK_RETRY_BASE_MS` | 재시도 기본 지연(ms, 기본 1000) |
+| `STK_SPOTIFY_AUTH_URL` | Spotify OAuth 인증 주소 재정의 |
+| `STK_SPOTIFY_TOKEN_URL` | Spotify OAuth 토큰 주소 재정의 |
+| `STK_SPOTIFY_API_BASE` | Spotify Web API 기본 주소(기본 `https://api.spotify.com/v1`) |
+| `STK_SPOTIFY_ACCESS_TOKEN` | Spotify 고정 액세스 토큰 |
+| `STK_SPOTIFY_RETRY_BASE_MS` | Spotify `429`/`5xx` 재시도 기본 지연(ms, 기본 1000) |
+
+## 음악 라이브러리 동기화(`stk music`) 실행 순서
+
+외부 에이전트나 사용자가 비대화형으로 실행하는 기본 절차다. 상세 계약은 [docs/specs/music-sync.md](specs/music-sync.md), Spotify 준비·한도는 [docs/services/spotify.md](services/spotify.md)를 따른다.
+
+```bash
+# 1. 인증(Spotify → YouTube Music은 Google target + 필요 시 Spotify)
+stk music auth login --client-id <SPOTIFY_CLIENT_ID>
+stk music auth status --json
+
+# 2. 원본 라이브러리 읽기 (--export 지정 시 네트워크 미사용)
+stk music pull --from spotify --export ~/Downloads/my_spotify_data.zip --json
+# 또는 Web API: stk music pull --from spotify --json
+# 역방향: stk music pull --from ytmusic --port 9222 --json
+
+# 3. 후보 검색·점수화 (중단 후 재실행 시 이어서 진행)
+stk music match --to ytmusic --port 9222 --limit 20 --json
+
+# 4. 애매한 곡 외부 판정 반영
+stk music review list --to ytmusic --json > review.json
+# 외부 에이전트/사람이 decisions JSON 작성 후:
+stk music review apply --file decisions.json --json
+
+# 5. 계획 확인(쓰기 없음) 후 실행(추가 전용)
+stk music plan --to ytmusic --json
+stk music push --to ytmusic --yes --json
+
+# 6. 진행 상태 확인
+stk music status --json
+```
+
+모든 `stk music ... --json` 출력 최상위에는 `schema_version`(정수, 현재 `1`)이 포함된다.
+
+- `match`: `searched`, `auto_matched`, `review`, `unmatched`, `already_paired`, `remaining`
+- `review list`: `to`, `items[].{source, state, candidates[].{key, title, artists, album?, duration_ms?, kind, score, reasons}}`
+- `review apply`: `accepted`, `rejected_count`, `invalid[].{source, reason}`(하나라도 거부되면 종료 코드 `5`)
+- `plan`: `to`, `likes_to_add`, `playlists_to_create`, `items_to_add`, `skipped_no_pair`, `skipped_review`, `quota?`, `warnings?`
+- `push`: `to`, `dry_run`, `likes`, `playlists`, `playlist_items`(각각 `success`, `skipped`, `failed`, `limit_reached`)
+- `status`: `pruned_expired`, `total_pairs`, `to_ytmusic`, `to_spotify`(각각 `has_snapshot`, `total`, `paired`, `review`, `unmatched`, `rejected`, `unsearched`, `remaining_writes`)
 
 ## 빌드와 설치
 

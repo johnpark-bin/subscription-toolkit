@@ -148,3 +148,22 @@ API 데이터는 최대 30일 보관이 원칙이며, `purge`로 즉시 삭제�
 | 종료 코드 2 | 비TTY에서 확인 프롬프트 | `--yes`를 붙여 실행 |
 
 로그를 더 보고 싶으면 `--verbose`, 경고만 보려면 `--quiet`를 붙인다. 토큰과 이메일은 로그에 남지 않는다.
+
+## 11. Spotify 준비 (`stk music`)
+
+음악 라이브러리 동기화(`stk music`)에 Spotify Web API를 쓸 때만 필요하다. 내보내기 파일만 쓸 때는 앱 등록 없이 `stk music pull --from spotify --export <dir|zip>`으로 시작할 수 있다.
+
+1. <https://developer.spotify.com/dashboard>에서 앱을 만들고 **Client ID**를 복사한다.
+   - 개발 모드 앱 소유자는 **활성 Spotify Premium 구독**이 필요하며 허용 사용자는 소유자 포함 **최대 5명**이다.
+2. 앱 설정의 **Redirect URIs**에 `http://127.0.0.1:8888/callback`처럼 루프백 IP 주소를 등록한다(`localhost`는 허용되지 않는다).
+   - PKCE 흐름이므로 Client Secret은 쓰지 않는다.
+3. 로그인:
+
+```bash
+stk music auth login --client-id <SPOTIFY_CLIENT_ID>
+stk music auth status --json
+```
+
+4. 계정 데이터 내보내기(API 없이 읽을 때): Spotify 계정 개인정보 설정에서 데이터 다운로드를 요청해 받은 ZIP의 `YourLibrary.json`·`Playlist*.json`을 `--export`로 넘긴다.
+
+세부 API 한도·약관 위험은 [docs/services/spotify.md](services/spotify.md)를 따른다.
