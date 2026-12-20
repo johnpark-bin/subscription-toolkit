@@ -38,7 +38,9 @@ pub const YTMUSIC_SONGS_SEARCH_PARAMS: &str = "EgWKAQIIAWoMEBAQBBADEBUQCRAK";
 /// 최대 재시도 횟수(429 / 5xx).
 const MAX_RETRIES: u32 = 3;
 /// 페이지 스크립트에서 반환할 최대 응답 본문 길이(문자 수).
-const MAX_BODY_CHARS: usize = 2_000_000;
+///
+/// 검색은 필터 없는 응답과 노래 필터 응답을 함께 묶어 반환하므로 여유 있게 둔다.
+const MAX_BODY_CHARS: usize = 4_000_000;
 /// 오류 메시지에 포함할 응답 본문 최대 길이(문자 수).
 const ERROR_CLIP_CHARS: usize = 300;
 
@@ -559,7 +561,18 @@ fn parse_card_shelf_track(renderer: &Value) -> Option<Track> {
     parse_track_renderer(&synthetic)
 }
 
+/// 재생 불가(지역 제한·라이선스 만료)로 회색 처리된 항목인지 확인한다.
+fn is_greyed_out_track(renderer: &Value) -> bool {
+    renderer
+        .get("musicItemRendererDisplayPolicy")
+        .and_then(Value::as_str)
+        == Some("MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT")
+}
+
 fn parse_track_renderer(renderer: &Value) -> Option<Track> {
+    if is_greyed_out_track(renderer) {
+        return None;
+    }
     let flex_columns = renderer.get("flexColumns").and_then(Value::as_array)?;
     let title_runs = flex_column_runs(flex_columns.first()?)?;
 

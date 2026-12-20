@@ -380,6 +380,53 @@ fn album_card_extraction_selection_and_browse_fallback_work() {
     assert_eq!(tracks[0].kind, TrackKind::Song);
 }
 
+#[test]
+fn greyed_out_unplayable_tracks_are_skipped_in_album_and_search_parsing() {
+    use subscription_toolkit::browser::music::{
+        parse_album_tracks_response, parse_search_response,
+    };
+
+    let album_json = json!({
+        "contents": {
+            "musicShelfRenderer": {
+                "contents": [
+                    {
+                        "musicResponsiveListItemRenderer": {
+                            "playlistItemData": { "videoId": "OK_TRACK" },
+                            "flexColumns": [
+                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Playable Song" }] } } }
+                            ],
+                            "fixedColumns": [
+                                { "musicResponsiveListItemFixedColumnRenderer": { "text": { "runs": [{ "text": "3:30" }] } } }
+                            ]
+                        }
+                    },
+                    {
+                        "musicResponsiveListItemRenderer": {
+                            "playlistItemData": { "videoId": "GREY_TRACK" },
+                            "musicItemRendererDisplayPolicy": "MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT",
+                            "flexColumns": [
+                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Unavailable Song" }] } } }
+                            ],
+                            "fixedColumns": [
+                                { "musicResponsiveListItemFixedColumnRenderer": { "text": { "runs": [{ "text": "4:12" }] } } }
+                            ]
+                        }
+                    }
+                ]
+            }
+        }
+    });
+
+    let album_tracks = parse_album_tracks_response(&album_json, "Album X", &["Artist X".into()]);
+    assert_eq!(album_tracks.len(), 1);
+    assert_eq!(album_tracks[0].key.id(), "OK_TRACK");
+
+    let search_tracks = parse_search_response(&album_json);
+    assert_eq!(search_tracks.len(), 1);
+    assert_eq!(search_tracks[0].key.id(), "OK_TRACK");
+}
+
 #[tokio::test]
 async fn read_ytmusic_liked_merges_pages_and_stops_on_repeated_token() {
     let page1 = json!({

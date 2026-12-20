@@ -197,3 +197,64 @@ fn purge_removes_music_data_and_tokens_flag_removes_spotify_token() {
     assert!(!paths.music_dir().exists());
     assert!(!paths.spotify_token().exists());
 }
+
+#[test]
+fn status_remaining_writes_excludes_tracks_already_in_target_snapshot() {
+    let dir = tempfile::tempdir().expect("임시 디렉터리");
+    let paths = Paths::with_root(dir.path());
+    let now = base_time();
+
+    let source = LibrarySnapshot {
+        service: Service::Spotify,
+        fetched_at: now,
+        likes: vec![sp_track("sExisting"), sp_track("sTodo")],
+        playlists: vec![],
+        unsupported_count: 0,
+        skipped_playlists: vec![],
+    };
+    save_music_snapshot(&paths, &source).expect("원본 스냅샷");
+
+    let target = LibrarySnapshot {
+        service: Service::YtMusic,
+        fetched_at: now,
+        likes: vec![Track {
+            key: TrackKey::ytmusic("ytExisting").expect("키"),
+            title: "Existing".into(),
+            artists: vec!["Artist".into()],
+            album: None,
+            duration_ms: Some(180_000),
+            isrc: None,
+            kind: TrackKind::Song,
+            added_at: None,
+            play_count: None,
+        }],
+        playlists: vec![],
+        unsupported_count: 0,
+        skipped_playlists: vec![],
+    };
+    save_music_snapshot(&paths, &target).expect("대상 스냅샷");
+
+    let mut pairs = PairsStore::default();
+    pairs.upsert_pair(
+        &TrackKey::spotify("sExisting").expect("키"),
+        &TrackKey::ytmusic("ytExisting").expect("키"),
+        DecidedBy::Heuristic,
+        Some(1.0),
+        now,
+    );
+    pairs.upsert_pair(
+        &TrackKey::spotify("sTodo").expect("키"),
+        &TrackKey::ytmusic("ytTodo").expect("키"),
+        DecidedBy::Heuristic,
+        Some(1.0),
+        now,
+    );
+    save_pairs(&paths, &pairs).expect("쌍");
+
+    let report = build_music_status(&paths, now).expect("상태");
+    assert_eq!(report.to_ytmusic.paired, 2);
+    assert_eq!(
+        report.to_ytmusic.remaining_writes, 1,
+        "대상 스냅샷에 이미 있는 곡은 remaining_writes에서 제외되어야 한다"
+    );
+}
