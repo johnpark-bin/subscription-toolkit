@@ -26,6 +26,7 @@ fn sp_track(id: &str) -> Track {
         isrc: None,
         kind: TrackKind::Song,
         added_at: None,
+        play_count: None,
     }
 }
 

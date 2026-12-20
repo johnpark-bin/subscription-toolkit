@@ -31,6 +31,7 @@ fn yt_track(id: &str, title: &str) -> Track {
         isrc: None,
         kind: TrackKind::Song,
         added_at: None,
+        play_count: None,
     }
 }
 

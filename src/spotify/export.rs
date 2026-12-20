@@ -172,6 +172,7 @@ pub fn parse_your_library(bytes: &[u8]) -> Result<(Vec<Track>, usize), AppError>
             isrc: None,
             kind: TrackKind::Song,
             added_at: None,
+            play_count: None,
         });
     }
     Ok((tracks, unsupported))
@@ -238,6 +239,7 @@ pub fn parse_playlist_export(
                 isrc: None,
                 kind: TrackKind::Song,
                 added_at,
+                play_count: None,
             });
         }
 

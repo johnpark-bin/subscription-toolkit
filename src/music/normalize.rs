@@ -112,12 +112,18 @@ pub fn normalize_track(track: &Track) -> NormalizedTrack {
 
     let main_title = normalize_text(&clean_title);
 
-    // 아티스트 중복 제거(순서 유지).
+    // 아티스트 중복 제거(순서 유지). `아이유(IU)` 같은 괄호 별칭은 본명과 별칭을 모두 남긴다.
     let mut artists = Vec::new();
     for artist in raw_artists {
-        let norm = normalize_text(&strip_parenthetical_alias(&artist));
-        if !norm.is_empty() && !artists.contains(&norm) {
-            artists.push(norm);
+        let base = normalize_text(&strip_parenthetical_alias(&artist));
+        if !base.is_empty() && !artists.contains(&base) {
+            artists.push(base);
+        }
+        for alias in extract_parenthetical_aliases(&artist) {
+            let norm = normalize_text(&strip_parenthetical_alias(&alias));
+            if !norm.is_empty() && !artists.contains(&norm) {
+                artists.push(norm);
+            }
         }
     }
 
@@ -500,13 +506,14 @@ mod tests {
             isrc: None,
             kind: TrackKind::Song,
             added_at: None,
+            play_count: None,
         }
     }
 
     #[test]
     fn strips_parenthetical_artist_aliases() {
         let track = normalize_track(&mk_track("Spring Day", &["BTS (방탄소년단)"], None));
-        assert_eq!(track.artists, vec!["bts"]);
+        assert_eq!(track.artists, vec!["bts", "방탄소년단"]);
     }
 
     #[test]

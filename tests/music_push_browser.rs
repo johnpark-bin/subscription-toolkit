@@ -37,6 +37,7 @@ fn track(service: Service, id: &str, title: &str, added_at: Option<&str>) -> Tra
         isrc: None,
         kind: TrackKind::Song,
         added_at: added_at.map(ToString::to_string),
+        play_count: None,
     }
 }
 

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::music::model::{Track, TrackKind};
-use crate::music::normalize::{VersionTag, normalize_track};
+use crate::music::normalize::{VersionTag, normalize_track, title_variants};
 
 /// 본제목 유사도 가중치.
 pub const WEIGHT_TITLE: f64 = 0.40;
@@ -50,7 +50,22 @@ pub fn score_candidate(source: &Track, candidate: &Track) -> CandidateScore {
     let mut weight_total = 0.0;
     let mut reasons = Vec::new();
 
-    let title_sim = text_similarity(&src.main_title, &cand.main_title);
+    let mut src_titles = title_variants(&source.title);
+    if !src.main_title.is_empty() && !src_titles.contains(&src.main_title) {
+        src_titles.push(src.main_title.clone());
+    }
+    let mut cand_titles = title_variants(&candidate.title);
+    if !cand.main_title.is_empty() && !cand_titles.contains(&cand.main_title) {
+        cand_titles.push(cand.main_title.clone());
+    }
+    let title_sim = if src_titles.is_empty() || cand_titles.is_empty() {
+        text_similarity(&src.main_title, &cand.main_title)
+    } else {
+        src_titles
+            .iter()
+            .flat_map(|s| cand_titles.iter().map(move |c| text_similarity(s, c)))
+            .fold(0.0_f64, f64::max)
+    };
     weighted_sum += title_sim * WEIGHT_TITLE;
     weight_total += WEIGHT_TITLE;
     reasons.push(format!("title {title_sim:.2}"));
@@ -102,6 +117,9 @@ pub fn score_candidate(source: &Track, candidate: &Track) -> CandidateScore {
         score *= NON_SONG_FACTOR;
         reasons.push(format!("kind: {:?} ×{NON_SONG_FACTOR}", candidate.kind));
     }
+    if let Some(plays) = candidate.play_count {
+        reasons.push(format!("plays {plays}"));
+    }
 
     score = score.clamp(0.0, 1.0);
     CandidateScore { score, reasons }
@@ -125,6 +143,7 @@ pub fn score_candidates(source: &Track, candidates: &[Track]) -> Vec<ScoredCandi
     scored.sort_by(|a, b| {
         b.score
             .total_cmp(&a.score)
+            .then_with(|| b.track.play_count.cmp(&a.track.play_count))
             .then_with(|| a.track.key.cmp(&b.track.key))
     });
     scored
@@ -230,6 +249,7 @@ mod tests {
             isrc: None,
             kind: TrackKind::Song,
             added_at: None,
+            play_count: None,
         }
     }
 

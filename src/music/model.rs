@@ -192,6 +192,9 @@ pub struct Track {
     /// 좋아요/플레이리스트 추가 시각(ISO 8601 또는 YYYY-MM-DD).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added_at: Option<String>,
+    /// 검색 결과의 대략적 재생 횟수(YouTube Music 검색 응답에서만 채워진다).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play_count: Option<u64>,
 }
 
 impl Track {
@@ -290,6 +293,7 @@ mod tests {
             isrc: None,
             kind,
             added_at: None,
+            play_count: None,
         };
         assert!(mk(TrackKind::Song).is_supported());
         assert!(mk(TrackKind::Video).is_supported());

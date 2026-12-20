@@ -529,6 +529,13 @@ fn parse_track_renderer(renderer: &Value) -> Option<Track> {
         duration_ms = parse_duration_ms(&text);
     }
 
+    let play_count = flex_columns
+        .iter()
+        .skip(1)
+        .filter_map(flex_column_runs)
+        .map(|runs| join_runs_text(runs))
+        .find_map(|text| parse_play_count(&text));
+
     let video_type = extract_music_video_type(renderer, title_runs);
     let kind = match video_type.as_deref() {
         Some("MUSIC_VIDEO_TYPE_ATV") => TrackKind::Song,
@@ -550,6 +557,7 @@ fn parse_track_renderer(renderer: &Value) -> Option<Track> {
         isrc: None,
         kind,
         added_at: None,
+        play_count,
     })
 }
 
@@ -1178,6 +1186,16 @@ mod tests {
         assert_eq!(parse_duration_ms("1:02:03:04"), None);
         assert_eq!(parse_duration_ms("3m45s"), None);
         assert_eq!(parse_duration_ms("12M views"), None);
+    }
+
+    #[test]
+    fn parse_play_count_reads_korean_units_and_ignores_duration() {
+        assert_eq!(parse_play_count("26억회 재생"), Some(2_600_000_000));
+        assert_eq!(parse_play_count("2.6억회 재생"), Some(260_000_000));
+        assert_eq!(parse_play_count("1.4천회 재생"), Some(1_400));
+        assert_eq!(parse_play_count("18만회 재생"), Some(180_000));
+        assert_eq!(parse_play_count("691회 재생"), Some(691));
+        assert_eq!(parse_play_count("4:01"), None);
     }
 
     #[test]

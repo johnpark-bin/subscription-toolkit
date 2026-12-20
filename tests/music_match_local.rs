@@ -31,6 +31,7 @@ fn track(service: Service, id: &str, title: &str) -> Track {
         isrc: None,
         kind: TrackKind::Song,
         added_at: None,
+        play_count: None,
     }
 }
 

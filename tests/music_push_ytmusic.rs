@@ -28,6 +28,7 @@ fn sp_track(id: &str, title: &str, added_at: Option<&str>) -> Track {
         isrc: None,
         kind: TrackKind::Song,
         added_at: added_at.map(ToString::to_string),
+        play_count: None,
     }
 }
 
