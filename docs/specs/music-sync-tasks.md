@@ -32,7 +32,7 @@
 
 | ID | 작업 | 선행 | 상태 |
 | --- | --- | --- | --- |
-| T0 | 외부 사실 확인과 스펙 보정 | - | 대기 |
+| T0 | 외부 사실 확인과 스펙 보정 | - | 완료 |
 | T1 | 곡 모델·정규화·점수·판정(순수 로직)과 골든 픽스처 | T0 | 대기 |
 | T2 | Spotify 인증(PKCE)과 토큰 저장 | T0 | 대기 |
 | T3 | Spotify 클라이언트(읽기·검색·쓰기)와 오류 매핑 | T2 | 대기 |
@@ -49,8 +49,8 @@
 
 - 할 일: 스펙 3장 "구현 전에 확인할 외부 사실"을 공식 문서와 (가능하면) 실제 세션으로 확인한다. 결과로 스펙의 가정·엔드포인트·스코프·보관 정책을 고치고, `docs/services/spotify.md` 초안(6개 절 체크리스트)을 만든다.
 - 완료 조건: 확인 항목마다 결과와 출처 링크가 문서에 있다. 확인하지 못한 항목은 스펙 13장에 사유와 함께 남았다. A3의 참/거짓이 판별됐거나, 판별 불가 사유와 사용자 확인 요청이 기록됐다.
-- 검증 근거: (완료 시 기록)
-- 남은 쟁점: 로그인된 Chrome과 Spotify 개발자 앱이 없으면 실제 세션 확인은 못 한다. 그 경우 문서 확인만으로 진행하고 T5·T11에 미확인 항목을 넘긴다.
+- 검증 근거: 웹 검색으로 Spotify 2026년 2월 Web API 변경(`PUT /v1/me/library`, `POST /v1/me/playlists`, `/playlists/{id}/items`, `limit=10`, Premium·5명 제한, `localhost` 금지), Spotify Developer Policy, 내보내기 JSON 구조(`YourLibrary.json`/`Playlist*.json`), `music.youtube.com` InnerTube 구조, A3 문서 근거를 확인해 `docs/specs/music-sync.md` 3장·13장과 `docs/services/spotify.md` 초안에 반영. `curl http://127.0.0.1:9222/json/version` 연결 거부로 실세션 확인 미실행.
+- 남은 쟁점: 실세션 기반 `music.youtube.com` 응답 채집(T5·T11), Spotify 실앱 응답의 `item` vs `track` 필드 및 내보내기 실파일 확인(T4·T11), A3 실계정 확인(T11).
 
 ### T1. 곡 모델·정규화·점수·판정과 골든 픽스처
 
@@ -133,9 +133,9 @@
 
 세션을 끝낼 때 아래 항목을 현재 상태로 덮어쓴다(누적하지 않는다).
 
-- 기준선(변경 전 `./build.sh test` 결과): (첫 실행 세션이 기록)
+- 기준선(변경 전 `./build.sh test --platform macos` 결과): 통과 — `lint`, `unit` 69, `integration` 110(`auth` 8, `browser_cdp` 22, `build_entry` 9, `cli` 19, `executor` 6, `history` 13, `http_contract` 14, `likes` 4, `playlists` 5, `reconcile_api` 4, `subscriptions` 6), `doc` 0(실패 0). Linux/Windows는 현재 호스트에서 미실행.
 - 진행 중인 작업과 브랜치: 없음
 - 병합되지 않은 브랜치·worktree: 없음
-- 다음에 할 일: T0
+- 다음에 할 일: T1
 - 사용자 확인 대기: 없음
-- 미실행 검증과 사유: 없음
+- 미실행 검증과 사유: 로그인된 Chrome(`127.0.0.1:9222`)과 Spotify 개발자 앱·내보내기 실파일 미제공으로 T0 실세션 확인 미실행(스펙 13장 O1·O2 이관).
