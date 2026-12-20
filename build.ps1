@@ -2,6 +2,8 @@
 # 두 스크립트는 같은 명령·옵션·기본값·종료 코드를 쓴다. 도움말 전문은 .\build.ps1 --help.
 # PowerShell은 따옴표 없는 --를 지울 수 있으므로 run 인자 구분자는 '--'처럼 따옴표로 감싼다.
 $ErrorActionPreference = 'Stop'
+# 리다이렉트된 출력(CI, 테스트)은 콘솔 코드 페이지 대신 UTF-8로 내보낸다.
+if ([Console]::IsOutputRedirected -or [Console]::IsErrorRedirected) { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 }
 Set-Location -LiteralPath $PSScriptRoot
 
 $AllPlatforms = @('macos', 'windows', 'linux', 'android', 'ios')
@@ -167,7 +169,7 @@ if ($target) { Test-Value '--target' $target $Targets } else { $target = 'stk' }
 if ($format) {
     switch ($format) {
         'bin' {}
-        { @('app', 'dmg') -contains $_ } { Die 2 "--format $format는 macOS 앱 전용입니다. stk는 CLI라 가능한 값은 bin뿐입니다." }
+        { @('app', 'dmg') -contains $_ } { Die 2 "--format ${format}는 macOS 앱 전용입니다. stk는 CLI라 가능한 값은 bin뿐입니다." }
         'docker' { Die 2 '--format docker는 배포 서버 전용입니다. 이 프로젝트에는 서버가 없어 가능한 값은 bin뿐입니다.' }
         default { Die 2 "--format 값이 잘못되었습니다: '$format'. 가능한 값: bin" }
     }
@@ -199,7 +201,7 @@ function Confirm-Toolchain {
     if ($m) { $declared = $m.Matches[0].Groups[1].Value }
     if ((Get-Command rustup -ErrorAction SilentlyContinue) -and $channel -and -not $env:STK_BUILD_CARGO) {
         if ($env:RUSTUP_TOOLCHAIN -and $env:RUSTUP_TOOLCHAIN -ne $channel) {
-            Info "RUSTUP_TOOLCHAIN=$($env:RUSTUP_TOOLCHAIN) 대신 프로젝트 선언 $channel을 씁니다(이 프로세스에서만)."
+            Info "RUSTUP_TOOLCHAIN=$($env:RUSTUP_TOOLCHAIN) 대신 프로젝트 선언 ${channel}을 씁니다(이 프로세스에서만)."
         }
         $env:RUSTUP_TOOLCHAIN = $channel; $env:RUSTUP_AUTO_INSTALL = '0'
     }
@@ -208,7 +210,7 @@ function Confirm-Toolchain {
     if (-not $detected -or $LASTEXITCODE -ne 0) {
         $req = $channel; if (-not $req) { $req = "rust-version $declared" }
         $fix = $channel; if (-not $fix) { $fix = 'stable' }
-        Err "오류: 작업 $cmd에 필요한 Rust 툴체인을 찾을 수 없습니다."
+        Err "오류: 작업 ${cmd}에 필요한 Rust 툴체인을 찾을 수 없습니다."
         Err "  요구값: $req (rust-toolchain.toml / Cargo.toml)"
         Err "  감지값: '$cargo' 실행 실패"
         Err "  해결: rustup toolchain install $fix --component rustfmt clippy"
@@ -217,7 +219,7 @@ function Confirm-Toolchain {
     $version = ([string]$detected -split ' ')[1]
     $core = ($version -split '-')[0]
     if ($declared -and ([version]$core -lt [version]$declared)) {
-        Err "오류: 작업 $cmd: cargo가 선언보다 오래되었습니다."
+        Err "오류: 작업 ${cmd}: cargo가 선언보다 오래되었습니다."
         Err "  요구값: rust-version >= $declared, 감지값: $version"
         exit 3
     }
@@ -310,7 +312,7 @@ switch ($cmd) {
             foreach ($p in $plats) {
                 foreach ($t in $chosen) {
                     if ($p -eq $hostPlatform) { Write-Output "test target=$target platform=$p type=$t mode=$mode" }
-                    else { Write-Output "skip target=$target platform=$p type=$t (호스트 $hostPlatform에서 실행 불가)" }
+                    else { Write-Output "skip target=$target platform=$p type=$t (호스트 ${hostPlatform}에서 실행 불가)" }
                 }
             }
             exit 0
