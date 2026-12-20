@@ -17,7 +17,9 @@ use subscription_toolkit::browser::{
     YTMUSIC_SONGS_SEARCH_PARAMS, YtMusicReadOptions, YtMusicReader, read_ytmusic_library,
     read_ytmusic_liked, search_ytmusic,
 };
+use subscription_toolkit::browser::{CdpYtMusicWriter, YtMusicWriteOptions};
 use subscription_toolkit::music::model::{Service, TrackKind};
+use subscription_toolkit::music::push_ytmusic_browser::{BrowserWriteError, YtMusicBrowserWriter};
 
 fn now() -> chrono::DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 12, 20, 12, 0, 0)
@@ -444,4 +446,98 @@ async fn retry_exhaustion_returns_exit_code_5() {
         .expect_err("재시도 소진은 부분 실패여야 한다");
     assert_eq!(err.exit_code(), 5);
     assert_eq!(fake.expressions.lock().expect("잠금").len(), 4);
+}
+
+fn fast_write_options() -> YtMusicWriteOptions {
+    YtMusicWriteOptions {
+        delay_ms: 0,
+        jitter_ms: 0,
+        seed: 1,
+        retry_base_ms: 1,
+    }
+}
+
+async fn writer_for(fake: &FakeCdp) -> CdpYtMusicWriter {
+    let cdp = CdpClient::connect(&fake.url).await.expect("CDP 연결");
+    CdpYtMusicWriter::new(cdp, fast_write_options())
+}
+
+#[tokio::test]
+async fn browser_writer_likes_creates_playlist_and_adds_item_with_authuser_header() {
+    let fake = start_fake(vec![
+        page_ok(json!({})),
+        page_ok(json!({"playlistId": "PL_NEW_1"})),
+        page_ok(json!({})),
+    ])
+    .await;
+    let mut writer = writer_for(&fake).await;
+
+    writer.like("vid1").await.expect("좋아요");
+    let created = writer
+        .create_playlist("Mix", "")
+        .await
+        .expect("플레이리스트");
+    assert_eq!(created, "PL_NEW_1");
+    writer
+        .add_playlist_item(&created, "vid1")
+        .await
+        .expect("항목 추가");
+    writer.close().await;
+
+    let expressions = fake.expressions.lock().expect("잠금").clone();
+    assert_eq!(expressions.len(), 3);
+    assert!(expressions[0].contains("/youtubei/v1/like/like"));
+    assert!(expressions[0].contains("vid1"));
+    assert!(expressions[1].contains("/youtubei/v1/playlist/create"));
+    assert!(expressions[1].contains("Mix"));
+    assert!(expressions[2].contains("/youtubei/v1/browse/edit_playlist"));
+    assert!(expressions[2].contains("PL_NEW_1"));
+    assert!(expressions[2].contains("ACTION_ADD_VIDEO"));
+    for expression in &expressions {
+        assert!(
+            expression.contains("x-goog-authuser") && expression.contains("SESSION_INDEX"),
+            "여러 계정 프로필에서도 현재 세션 계정으로 요청해야 한다"
+        );
+    }
+}
+
+#[tokio::test]
+async fn browser_writer_retries_rate_limit_then_succeeds() {
+    let fake = start_fake(vec![
+        json!({"ok": false, "status": 429, "body": "rate limit"}),
+        page_ok(json!({})),
+    ])
+    .await;
+    let mut writer = writer_for(&fake).await;
+    writer.like("vid1").await.expect("재시도 후 성공");
+    writer.close().await;
+    assert_eq!(fake.expressions.lock().expect("잠금").len(), 2);
+}
+
+#[tokio::test]
+async fn browser_writer_classifies_auth_and_playlist_full_errors() {
+    let fake = start_fake(vec![
+        json!({"ok": false, "status": 401, "body": "로그인이 필요"}),
+        page_ok(json!({})),
+    ])
+    .await;
+    let mut writer = writer_for(&fake).await;
+    let error = writer.like("vid1").await.expect_err("인증 오류");
+    assert!(matches!(error, BrowserWriteError::Auth(_)));
+
+    // 항목 추가: 최대 크기 오류는 PlaylistFull로 분류한다.
+    let fake2 = start_fake(vec![json!({
+        "ok": false,
+        "status": 400,
+        "body": "{\"error\":{\"status\":\"FAILED_PRECONDITION\",\"message\":\"Maximum playlist size exceeded\"}}"
+    })])
+    .await;
+    let mut writer2 = writer_for(&fake2).await;
+    let error = writer2
+        .add_playlist_item("PL1", "vid1")
+        .await
+        .expect_err("상한 오류");
+    assert!(matches!(error, BrowserWriteError::PlaylistFull(_)));
+    writer.close().await;
+    writer2.close().await;
 }
