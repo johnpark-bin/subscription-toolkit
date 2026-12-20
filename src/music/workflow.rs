@@ -25,9 +25,17 @@ use crate::spotify::{SpotifyApi, load_spotify_export, read_spotify_library};
 
 /// 곡 후보 검색 추상화(`match` 단계용).
 #[async_trait]
-pub trait TrackSearcher {
+pub trait TrackSearcher: Send {
     /// 대상 서비스에서 검색어로 후보 곡 목록을 조회한다.
     async fn search(&mut self, query: &str) -> Result<Vec<Track>, AppError>;
+    /// 검색 결과에 포함된 앨범 카드 등을 조회해 추가 후보를 돌려준다.
+    async fn search_albums(
+        &mut self,
+        _source: &Track,
+        _query: &str,
+    ) -> Result<Vec<Track>, AppError> {
+        Ok(Vec::new())
+    }
 }
 
 /// Spotify Web API 기반 검색기.
@@ -68,6 +76,10 @@ impl<'a> YtMusicSearcher<'a> {
 impl TrackSearcher for YtMusicSearcher<'_> {
     async fn search(&mut self, query: &str) -> Result<Vec<Track>, AppError> {
         self.reader.search(query).await
+    }
+
+    async fn search_albums(&mut self, source: &Track, query: &str) -> Result<Vec<Track>, AppError> {
+        self.reader.search_albums(source, query).await
     }
 }
 
@@ -340,8 +352,9 @@ pub async fn match_tracks_with_hints(
 
         let mut queries: Vec<String> = Vec::new();
         let mut push_query = |query: String| {
-            if !query.trim().is_empty() && !queries.contains(&query) && queries.len() < 3 {
-                queries.push(query);
+            let trimmed = query.trim();
+            if !trimmed.is_empty() && !queries.iter().any(|q| q == trimmed) && queries.len() < 3 {
+                queries.push(trimmed.to_string());
             }
         };
         if let Some(hint) = query_hints.and_then(|hints| hints.get(&track.key)) {
@@ -359,7 +372,17 @@ pub async fn match_tracks_with_hints(
             if !found.is_empty() {
                 candidates = merge_search_tracks(candidates, found);
             }
-            // 후보가 노이즈뿐이면 다음 쿼리도 실행해 원본/힌트 쿼리 결과를 합친다.
+            if matches!(
+                decide(&scoring_track, &candidates),
+                Decision::AutoMatched(_)
+            ) {
+                break;
+            }
+            let album_found = searcher.search_albums(&scoring_track, &query).await?;
+            if !album_found.is_empty() {
+                candidates = merge_search_tracks(candidates, album_found);
+            }
+            // 후보가 노이즈뿐이면 다음 쿼리도 실행해 원본/힌트/앨범 쿼리 결과를 합친다.
             if matches!(
                 decide(&scoring_track, &candidates),
                 Decision::AutoMatched(_)

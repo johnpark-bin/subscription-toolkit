@@ -19,6 +19,8 @@ use crate::music::model::{
     LibrarySnapshot, Playlist, Service, SkippedPlaylist, Track, TrackKey, TrackKind,
     merge_search_tracks,
 };
+use crate::music::normalize::normalize_track;
+use crate::music::score::text_similarity;
 
 /// YouTube Music 웹 오리진.
 pub const YOUTUBE_MUSIC_URL: &str = "https://music.youtube.com/";
@@ -67,6 +69,17 @@ impl Default for YtMusicReadOptions {
     }
 }
 
+/// YouTube Music 검색 응답에서 추출한 앨범 카드(`MPREb...`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlbumCard {
+    /// 앨범 browse ID(`MPREb...`).
+    pub browse_id: String,
+    /// 앨범 제목.
+    pub title: String,
+    /// 부제목(종류·아티스트·발매연도 등).
+    pub subtitle: String,
+}
+
 /// YouTube Music 브라우저 읽기·검색 인터페이스.
 ///
 /// `pull`·`match` 단계를 가짜 WebSocket 서버 없이 테스트할 수 있도록 CDP 호출을 추상화한다.
@@ -74,6 +87,14 @@ impl Default for YtMusicReadOptions {
 pub trait YtMusicReader: Send {
     /// 검색어로 YouTube Music 곡 후보를 조회한다.
     async fn search(&mut self, query: &str) -> Result<Vec<Track>, AppError>;
+    /// 직전 검색 응답의 앨범 카드(`MPREb...`) 중 원본과 맞는 앨범의 수록곡을 조회한다.
+    async fn search_albums(
+        &mut self,
+        _source: &Track,
+        _query: &str,
+    ) -> Result<Vec<Track>, AppError> {
+        Ok(Vec::new())
+    }
     /// 좋아요 곡과 플레이리스트 스냅샷을 읽는다.
     async fn read_library(&mut self, now: DateTime<Utc>) -> Result<LibrarySnapshot, AppError>;
 }
@@ -82,12 +103,17 @@ pub trait YtMusicReader: Send {
 pub struct CdpYtMusicClient {
     cdp: CdpClient,
     options: YtMusicReadOptions,
+    last_search_albums: Option<(String, Vec<AlbumCard>)>,
 }
 
 impl CdpYtMusicClient {
     /// 새 YouTube Music CDP 클라이언트를 만든다.
     pub fn new(cdp: CdpClient, options: YtMusicReadOptions) -> Self {
-        Self { cdp, options }
+        Self {
+            cdp,
+            options,
+            last_search_albums: None,
+        }
     }
 
     /// 내부 [`CdpClient`]를 꺼낸다.
@@ -99,7 +125,28 @@ impl CdpYtMusicClient {
 #[async_trait]
 impl YtMusicReader for CdpYtMusicClient {
     async fn search(&mut self, query: &str) -> Result<Vec<Track>, AppError> {
-        search_ytmusic(&mut self.cdp, query, &self.options).await
+        let (tracks, cards) =
+            search_ytmusic_with_albums(&mut self.cdp, query, &self.options).await?;
+        self.last_search_albums = Some((query.to_string(), cards));
+        Ok(tracks)
+    }
+
+    async fn search_albums(&mut self, source: &Track, query: &str) -> Result<Vec<Track>, AppError> {
+        let cards = match &self.last_search_albums {
+            Some((cached_query, cards)) if cached_query == query => cards.clone(),
+            _ => {
+                let (_, cards) =
+                    search_ytmusic_with_albums(&mut self.cdp, query, &self.options).await?;
+                cards
+            }
+        };
+        let selected = select_matching_album_cards(source, &cards, 2);
+        let mut tracks = Vec::new();
+        for card in selected {
+            let album_tracks = browse_ytmusic_album(&mut self.cdp, &card, &self.options).await?;
+            tracks = merge_search_tracks(tracks, album_tracks);
+        }
+        Ok(tracks)
     }
 
     async fn read_library(&mut self, now: DateTime<Utc>) -> Result<LibrarySnapshot, AppError> {
@@ -1140,16 +1187,326 @@ async fn browse_track_list(
     Ok(tracks)
 }
 
+/// YouTube Music 검색 응답 JSON에서 앨범 카드(`MPREb...`)를 추출한다.
+///
+/// `__stk_dual_search` 형식이면 필터 없는 응답과 노래 필터 응답을 모두 훑어 중복 제거한다.
+pub fn parse_album_cards(json: &Value) -> Vec<AlbumCard> {
+    let mut cards = Vec::new();
+    let mut seen = HashSet::new();
+    if let Some(dual) = json.get("__stk_dual_search") {
+        for part_name in ["unfiltered", "songs"] {
+            if let Some(part) = dual.get(part_name) {
+                collect_album_cards(part, &mut cards, &mut seen);
+            }
+        }
+        return cards;
+    }
+    collect_album_cards(json, &mut cards, &mut seen);
+    cards
+}
+
+fn collect_album_cards(node: &Value, out: &mut Vec<AlbumCard>, seen: &mut HashSet<String>) {
+    match node {
+        Value::Object(map) => {
+            if let Some(renderer) = map.get("musicCardShelfRenderer")
+                && let Some(card) = parse_album_card_shelf(renderer)
+                && seen.insert(card.browse_id.clone())
+            {
+                out.push(card);
+            }
+            if let Some(renderer) = map.get("musicResponsiveListItemRenderer") {
+                if let Some(card) = parse_album_list_item(renderer)
+                    && seen.insert(card.browse_id.clone())
+                {
+                    out.push(card);
+                }
+                return;
+            }
+            for value in map.values() {
+                collect_album_cards(value, out, seen);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_album_cards(item, out, seen);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn parse_album_card_shelf(renderer: &Value) -> Option<AlbumCard> {
+    let title_runs = renderer
+        .get("title")
+        .and_then(|v| v.get("runs"))
+        .and_then(Value::as_array)?;
+    let browse_id = renderer
+        .get("onTap")
+        .and_then(|v| v.get("browseEndpoint"))
+        .and_then(|v| v.get("browseId"))
+        .and_then(Value::as_str)
+        .or_else(|| title_runs.iter().find_map(run_browse_id))?;
+    if !browse_id.starts_with("MPREb") {
+        return None;
+    }
+    let title = join_runs_text(title_runs).trim().to_string();
+    if title.is_empty() {
+        return None;
+    }
+    let subtitle = renderer
+        .get("subtitle")
+        .and_then(|v| v.get("runs"))
+        .and_then(Value::as_array)
+        .map(|runs| join_runs_text(runs).trim().to_string())
+        .unwrap_or_default();
+    Some(AlbumCard {
+        browse_id: browse_id.to_string(),
+        title,
+        subtitle,
+    })
+}
+
+fn parse_album_list_item(renderer: &Value) -> Option<AlbumCard> {
+    let flex_columns = renderer.get("flexColumns").and_then(Value::as_array)?;
+    let title_runs = flex_column_runs(flex_columns.first()?)?;
+    let browse_id = renderer
+        .get("navigationEndpoint")
+        .and_then(|v| v.get("browseEndpoint"))
+        .and_then(|v| v.get("browseId"))
+        .and_then(Value::as_str)
+        .or_else(|| title_runs.iter().find_map(run_browse_id))?;
+    if !browse_id.starts_with("MPREb") {
+        return None;
+    }
+    let title = join_runs_text(title_runs).trim().to_string();
+    if title.is_empty() {
+        return None;
+    }
+    let subtitle = flex_columns
+        .get(1)
+        .and_then(flex_column_runs)
+        .map(|runs| join_runs_text(runs).trim().to_string())
+        .unwrap_or_default();
+    Some(AlbumCard {
+        browse_id: browse_id.to_string(),
+        title,
+        subtitle,
+    })
+}
+
+fn parse_album_subtitle_artists(subtitle: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in subtitle.split('•') {
+        let trimmed = part.trim();
+        if trimmed.is_empty()
+            || is_ignored_label(trimmed)
+            || is_stats_token(trimmed)
+            || trimmed.ends_with('년')
+            || trimmed.chars().all(|c| c.is_ascii_digit())
+        {
+            continue;
+        }
+        for name in trimmed.split([',', '&']) {
+            let cleaned = name.trim();
+            if !cleaned.is_empty() && !is_artist_separator(cleaned) {
+                push_unique(&mut out, cleaned);
+            }
+        }
+        if !out.is_empty() {
+            break;
+        }
+    }
+    out
+}
+
+fn is_karaoke_or_tribute_album(card: &AlbumCard) -> bool {
+    let text = format!("{} {}", card.title, card.subtitle).to_lowercase();
+    [
+        "karaoke",
+        "노래방",
+        "in the style of",
+        "originally performed by",
+        "tribute",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
+}
+
+/// 원본 곡의 앨범·아티스트 메타데이터와 잘 맞는 앨범 카드를 최대 `limit`개 고른다.
+pub fn select_matching_album_cards(
+    source: &Track,
+    cards: &[AlbumCard],
+    limit: usize,
+) -> Vec<AlbumCard> {
+    if limit == 0 {
+        return Vec::new();
+    }
+    let norm = normalize_track(source);
+    let src_album = norm.album.as_deref().unwrap_or_default();
+    let src_title = norm.main_title.as_str();
+    let src_artists = &norm.artists;
+
+    let mut ranked: Vec<(f64, usize, &AlbumCard)> = Vec::new();
+    for (idx, card) in cards.iter().enumerate() {
+        if is_karaoke_or_tribute_album(card) {
+            continue;
+        }
+        let card_title = normalize_text_simple(&card.title);
+        let card_sub = normalize_text_simple(&card.subtitle);
+        let album_sim = if src_album.is_empty() {
+            0.0
+        } else {
+            let exact = text_similarity(src_album, &card_title);
+            let contains = if card_title.len() >= 3
+                && (card_title.contains(src_album) || src_album.contains(&card_title))
+            {
+                0.85
+            } else {
+                0.0
+            };
+            exact.max(contains)
+        };
+        let title_sim = if src_title.is_empty() {
+            0.0
+        } else {
+            text_similarity(src_title, &card_title)
+        };
+        let artist_hit = src_artists
+            .iter()
+            .any(|a| a.len() >= 2 && card_sub.contains(a.as_str()));
+        let score = (album_sim * 0.70) + (title_sim * 0.15) + if artist_hit { 0.30 } else { 0.0 };
+        let keep = album_sim >= 0.70 || (artist_hit && (album_sim >= 0.35 || title_sim >= 0.70));
+        if keep {
+            ranked.push((score, idx, card));
+        }
+    }
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    ranked
+        .into_iter()
+        .take(limit)
+        .map(|(_, _, card)| card.clone())
+        .collect()
+}
+
+fn normalize_text_simple(input: &str) -> String {
+    crate::music::normalize::normalize_text(&input.to_lowercase())
+}
+
+/// 앨범 `browse` 응답에서 곡 목록을 추출하고, 비어 있는 앨범·아티스트 정보를 보완한다.
+pub fn parse_album_tracks_response(
+    json: &Value,
+    fallback_album: &str,
+    fallback_artists: &[String],
+) -> Vec<Track> {
+    let header_artists = extract_album_header_artists(json);
+    let default_artists = if header_artists.is_empty() {
+        fallback_artists
+    } else {
+        &header_artists
+    };
+    let (mut tracks, _) = parse_track_list_response(json);
+    for track in &mut tracks {
+        if track.album.is_none() && !fallback_album.trim().is_empty() {
+            track.album = Some(fallback_album.trim().to_string());
+        }
+        if track.artists.is_empty() && !default_artists.is_empty() {
+            track.artists = default_artists.to_vec();
+        }
+        if track.kind == TrackKind::Unknown {
+            track.kind = TrackKind::Song;
+        }
+    }
+    tracks
+}
+
+fn extract_album_header_artists(json: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    collect_header_artists(json, &mut out);
+    out
+}
+
+fn collect_header_artists(node: &Value, out: &mut Vec<String>) {
+    if !out.is_empty() {
+        return;
+    }
+    match node {
+        Value::Object(map) => {
+            if let Some(header) = map.get("musicResponsiveHeaderRenderer")
+                && let Some(runs) = header
+                    .get("straplineTextOne")
+                    .and_then(|v| v.get("runs"))
+                    .and_then(Value::as_array)
+            {
+                for run in runs {
+                    let text = run
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .trim();
+                    if !text.is_empty() && !is_artist_separator(text) {
+                        push_unique(out, text);
+                    }
+                }
+                if !out.is_empty() {
+                    return;
+                }
+            }
+            for value in map.values() {
+                collect_header_artists(value, out);
+                if !out.is_empty() {
+                    return;
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_header_artists(item, out);
+                if !out.is_empty() {
+                    return;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// YouTube Music에서 곡을 검색한다.
 pub async fn search_ytmusic(
     cdp: &mut CdpClient,
     query: &str,
     options: &YtMusicReadOptions,
 ) -> Result<Vec<Track>, AppError> {
+    let (tracks, _) = search_ytmusic_with_albums(cdp, query, options).await?;
+    Ok(tracks)
+}
+
+/// YouTube Music에서 곡과 앨범 카드(`MPREb...`)를 함께 검색한다.
+pub async fn search_ytmusic_with_albums(
+    cdp: &mut CdpClient,
+    query: &str,
+    options: &YtMusicReadOptions,
+) -> Result<(Vec<Track>, Vec<AlbumCard>), AppError> {
     ensure_ytmusic_page(cdp).await?;
     let script = ytmusic_search_js(query, Some(YTMUSIC_SONGS_SEARCH_PARAMS));
     let json = send_ytmusic_js(cdp, &script, options, "YouTube Music 검색").await?;
-    Ok(parse_search_response(&json))
+    Ok((parse_search_response(&json), parse_album_cards(&json)))
+}
+
+/// YouTube Music 앨범(`MPREb...`)의 수록곡을 조회한다.
+pub async fn browse_ytmusic_album(
+    cdp: &mut CdpClient,
+    album: &AlbumCard,
+    options: &YtMusicReadOptions,
+) -> Result<Vec<Track>, AppError> {
+    ensure_ytmusic_page(cdp).await?;
+    let script = ytmusic_browse_js(&album.browse_id, None);
+    let json = send_ytmusic_js(cdp, &script, options, "YouTube Music 앨범").await?;
+    let fallback_artists = parse_album_subtitle_artists(&album.subtitle);
+    Ok(parse_album_tracks_response(
+        &json,
+        &album.title,
+        &fallback_artists,
+    ))
 }
 
 /// YouTube Music 좋아요 곡 목록을 끝까지 읽는다.

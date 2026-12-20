@@ -283,6 +283,103 @@ async fn search_ytmusic_reads_top_result_card_shelf() {
     assert_eq!(tracks[0].kind, TrackKind::Song);
 }
 
+#[test]
+fn album_card_extraction_selection_and_browse_fallback_work() {
+    use subscription_toolkit::browser::music::{
+        parse_album_cards, parse_album_tracks_response, select_matching_album_cards,
+    };
+
+    let search_json = json!({
+        "__stk_dual_search": {
+            "unfiltered": {
+                "contents": {
+                    "musicCardShelfRenderer": {
+                        "title": { "runs": [{ "text": "Praise You" }] },
+                        "subtitle": { "runs": [{ "text": "EP • Fatboy Slim • 2023년" }] },
+                        "onTap": { "browseEndpoint": { "browseId": "MPREb_PRAISE" } }
+                    }
+                }
+            },
+            "songs": {
+                "contents": {
+                    "musicShelfRenderer": {
+                        "contents": [
+                            {
+                                "musicResponsiveListItemRenderer": {
+                                    "navigationEndpoint": { "browseEndpoint": { "browseId": "MPREb_PRAISE" } },
+                                    "flexColumns": [
+                                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Praise You" }] } } },
+                                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "EP • Fatboy Slim • 2023년" }] } } }
+                                    ]
+                                }
+                            },
+                            {
+                                "musicResponsiveListItemRenderer": {
+                                    "navigationEndpoint": { "browseEndpoint": { "browseId": "MPREb_KARAOKE" } },
+                                    "flexColumns": [
+                                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Praise You (Karaoke Version)" }] } } },
+                                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "싱글 • Ameritz Karaoke • 2020년" }] } } }
+                                    ]
+                                }
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+    });
+
+    let cards = parse_album_cards(&search_json);
+    assert_eq!(cards.len(), 2, "중복 앨범 browseId는 하나로 합쳐져야 한다");
+
+    let source = subscription_toolkit::music::Track {
+        key: subscription_toolkit::music::TrackKey::spotify("spPraise").expect("키"),
+        title: "Praise You - Radio Edit".into(),
+        artists: vec!["Fatboy Slim".into()],
+        album: Some("Praise You EP".into()),
+        duration_ms: Some(228_000),
+        isrc: None,
+        kind: TrackKind::Song,
+        added_at: None,
+        play_count: None,
+    };
+    let selected = select_matching_album_cards(&source, &cards, 2);
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].browse_id, "MPREb_PRAISE");
+
+    let browse_json = json!({
+        "header": {
+            "musicResponsiveHeaderRenderer": {
+                "straplineTextOne": { "runs": [{ "text": "Fatboy Slim" }] }
+            }
+        },
+        "contents": {
+            "musicShelfRenderer": {
+                "contents": [
+                    {
+                        "musicResponsiveListItemRenderer": {
+                            "playlistItemData": { "videoId": "CbL3BymHF68" },
+                            "flexColumns": [
+                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Praise You (Radio Edit)" }] } } }
+                            ],
+                            "fixedColumns": [
+                                { "musicResponsiveListItemFixedColumnRenderer": { "text": { "runs": [{ "text": "3:48" }] } } }
+                            ]
+                        }
+                    }
+                ]
+            }
+        }
+    });
+    let tracks = parse_album_tracks_response(&browse_json, "Praise You", &[]);
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].key.id(), "CbL3BymHF68");
+    assert_eq!(tracks[0].artists, vec!["Fatboy Slim"]);
+    assert_eq!(tracks[0].album.as_deref(), Some("Praise You"));
+    assert_eq!(tracks[0].duration_ms, Some(228_000));
+    assert_eq!(tracks[0].kind, TrackKind::Song);
+}
+
 #[tokio::test]
 async fn read_ytmusic_liked_merges_pages_and_stops_on_repeated_token() {
     let page1 = json!({

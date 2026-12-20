@@ -406,3 +406,98 @@ async fn match_prefers_existing_target_library_then_searches_only_missing() {
     assert!(searcher.queries.is_empty());
     let _ = load_music_snapshot(&paths, Service::Spotify, now).expect("조회");
 }
+
+struct AlbumFallbackSearcher {
+    album_calls: usize,
+    auto_hit_on_search: bool,
+}
+
+#[async_trait]
+impl TrackSearcher for AlbumFallbackSearcher {
+    async fn search(
+        &mut self,
+        _query: &str,
+    ) -> Result<Vec<Track>, subscription_toolkit::error::AppError> {
+        if self.auto_hit_on_search {
+            Ok(vec![track(Service::YtMusic, "ytDirect", "Direct Song")])
+        } else {
+            Ok(vec![Track {
+                key: TrackKey::ytmusic("ytNoise").expect("키"),
+                title: "Completely Different".into(),
+                artists: vec!["Other Artist".into()],
+                album: Some("Other Album".into()),
+                duration_ms: Some(120_000),
+                isrc: None,
+                kind: TrackKind::Song,
+                added_at: None,
+                play_count: None,
+            }])
+        }
+    }
+
+    async fn search_albums(
+        &mut self,
+        _source: &Track,
+        _query: &str,
+    ) -> Result<Vec<Track>, subscription_toolkit::error::AppError> {
+        self.album_calls += 1;
+        Ok(vec![track(Service::YtMusic, "ytFromAlbum", "Album Song")])
+    }
+}
+
+#[tokio::test]
+async fn match_uses_album_fallback_only_when_search_does_not_auto_match() {
+    let dir = tempfile::tempdir().expect("임시 디렉터리");
+    let paths = Paths::with_root(dir.path());
+    let now = now();
+
+    // Case 1: 검색에서 이미 AutoMatched면 앨범 폴백을 호출하지 않는다.
+    save_music_snapshot(
+        &paths,
+        &LibrarySnapshot {
+            service: Service::Spotify,
+            fetched_at: now,
+            likes: vec![track(Service::Spotify, "spDirect", "Direct Song")],
+            playlists: vec![],
+            unsupported_count: 0,
+            skipped_playlists: vec![],
+        },
+    )
+    .expect("스냅샷");
+    let mut direct = AlbumFallbackSearcher {
+        album_calls: 0,
+        auto_hit_on_search: true,
+    };
+    let s1 = match_tracks(&paths, Service::YtMusic, &mut direct, None, now)
+        .await
+        .expect("직접 매칭");
+    assert_eq!(s1.auto_matched, 1);
+    assert_eq!(direct.album_calls, 0);
+
+    // Case 2: 검색 결과가 노이즈뿐이면 앨범 폴백으로 공식 수록곡을 복구한다.
+    let dir2 = tempfile::tempdir().expect("임시 디렉터리2");
+    let paths2 = Paths::with_root(dir2.path());
+    save_music_snapshot(
+        &paths2,
+        &LibrarySnapshot {
+            service: Service::Spotify,
+            fetched_at: now,
+            likes: vec![track(Service::Spotify, "spAlbum", "Album Song")],
+            playlists: vec![],
+            unsupported_count: 0,
+            skipped_playlists: vec![],
+        },
+    )
+    .expect("스냅샷2");
+    let mut fallback = AlbumFallbackSearcher {
+        album_calls: 0,
+        auto_hit_on_search: false,
+    };
+    let s2 = match_tracks(&paths2, Service::YtMusic, &mut fallback, None, now)
+        .await
+        .expect("앨범 폴백 매칭");
+    assert_eq!(s2.auto_matched, 1);
+    assert_eq!(fallback.album_calls, 1);
+    let pairs = load_pairs(&paths2).expect("쌍2");
+    assert_eq!(pairs.pairs[0].ytmusic.id(), "ytFromAlbum");
+}
