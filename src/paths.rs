@@ -71,6 +71,26 @@ impl Paths {
         self.tokens_dir().join("spotify.json")
     }
 
+    /// 음악 라이브러리 동기화 데이터 디렉터리(`data/music`).
+    pub fn music_dir(&self) -> PathBuf {
+        self.data_dir().join("music")
+    }
+
+    /// 서비스별 음악 라이브러리 스냅샷(`data/music/<service>/library.json`).
+    pub fn music_snapshot(&self, service: &str) -> PathBuf {
+        self.music_dir().join(service).join("library.json")
+    }
+
+    /// 확정 곡 쌍과 거절 판정 파일(`data/music/pairs.json`).
+    pub fn music_pairs(&self) -> PathBuf {
+        self.music_dir().join("pairs.json")
+    }
+
+    /// 검토 대기 항목 파일(`data/music/review.json`).
+    pub fn music_review(&self) -> PathBuf {
+        self.music_dir().join("review.json")
+    }
+
     /// 데이터 디렉터리.
     pub fn data_dir(&self) -> PathBuf {
         self.root.join("data")

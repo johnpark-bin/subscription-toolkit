@@ -6,6 +6,8 @@ pub mod decide;
 pub mod model;
 pub mod normalize;
 pub mod score;
+pub mod store;
+pub mod workflow;
 
 pub use decide::{
     AUTO_MATCH_MARGIN, AUTO_MATCH_THRESHOLD, Decision, MAX_REVIEW_CANDIDATES, REVIEW_THRESHOLD,
@@ -18,4 +20,14 @@ pub use normalize::{NormalizedTrack, VersionTag, normalize_track, search_queries
 pub use score::{
     CandidateScore, ScoredCandidate, WEIGHT_ALBUM, WEIGHT_ARTIST, WEIGHT_DURATION, WEIGHT_TITLE,
     score_candidate, score_candidates,
+};
+pub use store::{
+    DecidedBy, MUSIC_RETENTION_DAYS, MUSIC_SCHEMA_VERSION, PairEntry, PairsStore, RejectedEntry,
+    ReviewItem, ReviewState, ReviewStore, is_expired, load_music_snapshot, load_pairs, load_review,
+    prune_expired_music_data, save_music_snapshot, save_pairs, save_review,
+};
+pub use workflow::{
+    MatchSummary, PullSummary, ReviewApplyOutput, ReviewListOutput, SpotifySearcher, TrackSearcher,
+    YtMusicSearcher, collect_unique_supported_tracks, match_tracks, pull_spotify_from_api,
+    pull_spotify_from_export, pull_ytmusic_from_browser, review_apply, review_list,
 };
