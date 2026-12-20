@@ -59,7 +59,8 @@ scripts/build.sh --install ~/.local/bin
 | [docs/services/youtube.md](docs/services/youtube.md) | YouTube 전처리 체크리스트와 일일 실행 전략 |
 | [docs/youtube-migration-requirements.md](docs/youtube-migration-requirements.md) | 이전 가능/불가능 범위, 쿼터 계산, 보관 정책, 오류 |
 | [docs/automation.md](docs/automation.md) | cron/launchd 무인 반복 실행과 안전장치 |
-| [AGENTS.md](AGENTS.md) | 저장소 운영 규칙(지침 정본, 브랜치·커밋·병합, 테스트, 보안) |
+| [docs/git-workflow.md](docs/git-workflow.md) | 브랜치·커밋·병합 절차와 병합 후 정리 |
+| [AGENTS.md](AGENTS.md) | 저장소 운영 규칙(지침 정본, 커밋·병합 금지 사항, 버전, 테스트, 보안) |
 
 ## 개발
 
