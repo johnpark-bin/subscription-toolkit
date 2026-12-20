@@ -1,0 +1,499 @@
+//! `stk music` 명령 워크플로우(`pull`, `match`, `review list`, `review apply`).
+//!
+//! 네트워크·브라우저 호출은 trait([`SpotifyApi`], [`TrackSearcher`]) 뒤에 두어
+//! 테스트에서 가짜 구현으로 결정적으로 검증할 수 있게 한다.
+
+use std::collections::HashSet;
+use std::str::FromStr;
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::browser::music::YtMusicReader;
+use crate::error::AppError;
+use crate::music::decide::{Decision, decide};
+use crate::music::model::{LibrarySnapshot, Service, Track, TrackKey};
+use crate::music::normalize::search_queries;
+use crate::music::store::{
+    DecidedBy, MUSIC_SCHEMA_VERSION, ReviewItem, ReviewState, load_music_snapshot, load_pairs,
+    load_review, save_music_snapshot, save_pairs, save_review,
+};
+use crate::paths::Paths;
+use crate::spotify::{SpotifyApi, load_spotify_export, read_spotify_library};
+
+/// 곡 후보 검색 추상화(`match` 단계용).
+#[async_trait]
+pub trait TrackSearcher {
+    /// 대상 서비스에서 검색어로 후보 곡 목록을 조회한다.
+    async fn search(&mut self, query: &str) -> Result<Vec<Track>, AppError>;
+}
+
+/// Spotify Web API 기반 검색기.
+pub struct SpotifySearcher<'a> {
+    api: &'a dyn SpotifyApi,
+}
+
+impl<'a> SpotifySearcher<'a> {
+    /// Spotify API 클라이언트를 감싸 검색기를 만든다.
+    pub fn new(api: &'a dyn SpotifyApi) -> Self {
+        Self { api }
+    }
+}
+
+#[async_trait]
+impl TrackSearcher for SpotifySearcher<'_> {
+    async fn search(&mut self, query: &str) -> Result<Vec<Track>, AppError> {
+        self.api
+            .search_tracks(query, 10)
+            .await
+            .map_err(AppError::from)
+    }
+}
+
+/// 브라우저 YouTube Music 기반 검색기.
+pub struct YtMusicSearcher<'a> {
+    reader: &'a mut dyn YtMusicReader,
+}
+
+impl<'a> YtMusicSearcher<'a> {
+    /// YouTube Music 리더를 감싸 검색기를 만든다.
+    pub fn new(reader: &'a mut dyn YtMusicReader) -> Self {
+        Self { reader }
+    }
+}
+
+#[async_trait]
+impl TrackSearcher for YtMusicSearcher<'_> {
+    async fn search(&mut self, query: &str) -> Result<Vec<Track>, AppError> {
+        self.reader.search(query).await
+    }
+}
+
+/// `pull` 실행 결과 요약.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PullSummary {
+    /// 스키마 버전.
+    pub schema_version: u32,
+    /// 읽어 온 서비스.
+    pub from: Service,
+    /// 좋아요 곡 수.
+    pub likes: usize,
+    /// 플레이리스트 수.
+    pub playlists: usize,
+    /// 플레이리스트 내 총 곡 수.
+    pub playlist_items: usize,
+    /// 지원하지 않아 제외한 항목 수.
+    pub unsupported: usize,
+    /// 건너뛴 플레이리스트 수.
+    pub skipped_playlists: usize,
+}
+
+impl PullSummary {
+    /// 스냅샷에서 요약을 만든다.
+    pub fn from_snapshot(snapshot: &LibrarySnapshot) -> Self {
+        Self {
+            schema_version: MUSIC_SCHEMA_VERSION,
+            from: snapshot.service,
+            likes: snapshot.likes.len(),
+            playlists: snapshot.playlists.len(),
+            playlist_items: snapshot.playlists.iter().map(|p| p.items.len()).sum(),
+            unsupported: snapshot.unsupported_count,
+            skipped_playlists: snapshot.skipped_playlists.len(),
+        }
+    }
+}
+
+/// Spotify 내보내기 파일/디렉터리에서 스냅샷을 읽어 저장한다.
+pub fn pull_spotify_from_export(
+    paths: &Paths,
+    export_path: &std::path::Path,
+    now: DateTime<Utc>,
+) -> Result<PullSummary, AppError> {
+    let snapshot = load_spotify_export(export_path, now)?;
+    save_music_snapshot(paths, &snapshot)?;
+    Ok(PullSummary::from_snapshot(&snapshot))
+}
+
+/// Spotify Web API에서 스냅샷을 읽어 저장한다.
+pub async fn pull_spotify_from_api(
+    paths: &Paths,
+    api: &dyn SpotifyApi,
+    now: DateTime<Utc>,
+) -> Result<PullSummary, AppError> {
+    let snapshot = read_spotify_library(api, now)
+        .await
+        .map_err(AppError::from)?;
+    save_music_snapshot(paths, &snapshot)?;
+    Ok(PullSummary::from_snapshot(&snapshot))
+}
+
+/// YouTube Music 브라우저 세션에서 스냅샷을 읽어 저장한다.
+pub async fn pull_ytmusic_from_browser(
+    paths: &Paths,
+    reader: &mut dyn YtMusicReader,
+    now: DateTime<Utc>,
+) -> Result<PullSummary, AppError> {
+    let snapshot = reader.read_library(now).await?;
+    save_music_snapshot(paths, &snapshot)?;
+    Ok(PullSummary::from_snapshot(&snapshot))
+}
+
+/// `match` 실행 요약(`--json` 계약).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MatchSummary {
+    /// 스키마 버전.
+    pub schema_version: u32,
+    /// 대상 서비스.
+    pub to: Service,
+    /// 이번 실행에서 검색한 곡 수.
+    pub searched: usize,
+    /// 자동 확정된 곡 수.
+    pub auto_matched: usize,
+    /// 검토 대기로 들어간 곡 수.
+    pub review: usize,
+    /// 매칭 없음으로 기록된 곡 수.
+    pub unmatched: usize,
+    /// 이미 쌍이 있어 건너뛴 곡 수.
+    pub already_paired: usize,
+    /// 아직 검색하지 않고 남은 곡 수.
+    pub remaining: usize,
+}
+
+/// 원본 스냅샷에서 아직 쌍/거절/검토 상태가 없는 곡을 검색해 점수화·판정한다.
+pub async fn match_tracks(
+    paths: &Paths,
+    target: Service,
+    searcher: &mut dyn TrackSearcher,
+    limit: Option<usize>,
+    now: DateTime<Utc>,
+) -> Result<MatchSummary, AppError> {
+    let source_service = target.opposite();
+    let Some(snapshot) = load_music_snapshot(paths, source_service, now)? else {
+        return Err(AppError::Config(format!(
+            "{source_service} 스냅샷이 없습니다. 먼저 `stk music pull --from {source_service}`를 실행하세요."
+        )));
+    };
+
+    let unique_tracks = collect_unique_supported_tracks(&snapshot);
+    let mut pairs = load_pairs(paths)?;
+    let mut review_store = load_review(paths, now)?;
+
+    let mut already_paired = 0usize;
+    let mut pending = Vec::new();
+    for track in unique_tracks {
+        if pairs.find_pair(&track.key, target).is_some() {
+            already_paired += 1;
+            continue;
+        }
+        if pairs.is_rejected(&track.key, target) || review_store.has_item(&track.key, target) {
+            continue;
+        }
+        pending.push(track);
+    }
+
+    let total_pending = pending.len();
+    let run_count = limit.map_or(total_pending, |l| l.min(total_pending));
+    let mut searched = 0usize;
+    let mut auto_matched = 0usize;
+    let mut review = 0usize;
+    let mut unmatched = 0usize;
+
+    for track in pending.into_iter().take(run_count) {
+        let queries = search_queries(&track, target);
+        let mut candidates = Vec::new();
+        for query in queries.into_iter().take(2) {
+            let found = searcher.search(&query).await?;
+            if !found.is_empty() {
+                candidates = found;
+                break;
+            }
+        }
+        searched += 1;
+
+        match decide(&track, &candidates) {
+            Decision::AutoMatched(winner) => {
+                pairs.upsert_pair(
+                    &track.key,
+                    &winner.track.key,
+                    DecidedBy::Heuristic,
+                    Some(winner.score),
+                    now,
+                );
+                review_store.remove_item(&track.key, target, now);
+                auto_matched += 1;
+            }
+            Decision::Review(cands) => {
+                review_store.upsert_item(
+                    ReviewItem {
+                        source: track,
+                        target_service: target,
+                        state: ReviewState::Review,
+                        candidates: cands,
+                        updated_at: now,
+                    },
+                    now,
+                );
+                review += 1;
+            }
+            Decision::Unmatched(cands) => {
+                review_store.upsert_item(
+                    ReviewItem {
+                        source: track,
+                        target_service: target,
+                        state: ReviewState::Unmatched,
+                        candidates: cands,
+                        updated_at: now,
+                    },
+                    now,
+                );
+                unmatched += 1;
+            }
+        }
+
+        // 중단 후 재실행 시 이어서 진행하도록 곡마다 저장한다.
+        save_pairs(paths, &pairs)?;
+        save_review(paths, &review_store)?;
+    }
+
+    Ok(MatchSummary {
+        schema_version: MUSIC_SCHEMA_VERSION,
+        to: target,
+        searched,
+        auto_matched,
+        review,
+        unmatched,
+        already_paired,
+        remaining: total_pending.saturating_sub(searched),
+    })
+}
+
+/// 스냅샷의 좋아요 + 플레이리스트에서 지원되는 고유 곡을 순서대로 모은다.
+pub fn collect_unique_supported_tracks(snapshot: &LibrarySnapshot) -> Vec<Track> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for track in snapshot
+        .likes
+        .iter()
+        .chain(snapshot.playlists.iter().flat_map(|p| p.items.iter()))
+    {
+        if track.is_supported() && seen.insert(track.key.clone()) {
+            out.push(track.clone());
+        }
+    }
+    out
+}
+
+/// `stk music review list --json` 출력 항목.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ReviewListOutput {
+    /// 스키마 버전.
+    pub schema_version: u32,
+    /// 대상 서비스.
+    pub to: Service,
+    /// 검토 항목 목록.
+    pub items: Vec<ReviewListItem>,
+}
+
+/// `review list`의 개별 항목.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ReviewListItem {
+    /// 원본 곡 정보.
+    pub source: Track,
+    /// 상태(`review` 또는 `unmatched`).
+    pub state: ReviewState,
+    /// 후보 목록.
+    pub candidates: Vec<ReviewListCandidate>,
+}
+
+/// `review list`의 후보 항목(스펙 7.5 평탄화 형태).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ReviewListCandidate {
+    /// 후보 곡 키.
+    pub key: TrackKey,
+    /// 후보 제목.
+    pub title: String,
+    /// 후보 아티스트.
+    pub artists: Vec<String>,
+    /// 후보 앨범.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub album: Option<String>,
+    /// 후보 재생 길이(ms).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// 후보 종류.
+    pub kind: crate::music::model::TrackKind,
+    /// 점수.
+    pub score: f64,
+    /// 점수 근거.
+    pub reasons: Vec<String>,
+}
+
+/// 대상 서비스 기준 검토 대기 목록을 만든다.
+pub fn review_list(
+    paths: &Paths,
+    to: Service,
+    now: DateTime<Utc>,
+) -> Result<ReviewListOutput, AppError> {
+    let store = load_review(paths, now)?;
+    let items = store
+        .items
+        .into_iter()
+        .filter(|item| item.target_service == to)
+        .map(|item| ReviewListItem {
+            source: item.source,
+            state: item.state,
+            candidates: item
+                .candidates
+                .into_iter()
+                .map(|c| ReviewListCandidate {
+                    key: c.track.key,
+                    title: c.track.title,
+                    artists: c.track.artists,
+                    album: c.track.album,
+                    duration_ms: c.track.duration_ms,
+                    kind: c.track.kind,
+                    score: c.score,
+                    reasons: c.reasons,
+                })
+                .collect(),
+        })
+        .collect();
+
+    Ok(ReviewListOutput {
+        schema_version: MUSIC_SCHEMA_VERSION,
+        to,
+        items,
+    })
+}
+
+/// `stk music review apply --file` 입력 파일.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ReviewDecisionFile {
+    /// 스키마 버전(선택).
+    #[serde(default)]
+    pub schema_version: Option<u32>,
+    /// 판정 항목 목록.
+    pub decisions: Vec<RawReviewDecision>,
+}
+
+/// 개별 검토 판정 입력.
+#[derive(Debug, Clone, Deserialize)]
+pub struct RawReviewDecision {
+    /// 원본 곡 키 문자열.
+    pub source: String,
+    /// 동작(`accept` 또는 `reject`).
+    pub action: String,
+    /// `accept` 시 대상 곡 키 문자열.
+    #[serde(default)]
+    pub target: Option<String>,
+}
+
+/// 거부된 판정 항목 사유.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RejectedDecision {
+    /// 입력 원본 키.
+    pub source: String,
+    /// 거부 사유.
+    pub reason: String,
+}
+
+/// `review apply` 실행 결과.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReviewApplyOutput {
+    /// 스키마 버전.
+    pub schema_version: u32,
+    /// `accept`로 저장된 수.
+    pub accepted: usize,
+    /// `reject`로 기록된 수.
+    pub rejected_count: usize,
+    /// 검증 실패로 거부된 항목과 사유.
+    pub invalid: Vec<RejectedDecision>,
+}
+
+/// 판정 파일 JSON을 검증·반영한다(부분 실패 시 유효 항목을 저장하고 `invalid`에 사유를 담는다).
+pub fn review_apply(
+    paths: &Paths,
+    json_bytes: &[u8],
+    now: DateTime<Utc>,
+) -> Result<ReviewApplyOutput, AppError> {
+    let file: ReviewDecisionFile = serde_json::from_slice(json_bytes)
+        .map_err(|err| AppError::json("판정 파일 JSON 해석 실패", err))?;
+
+    let mut pairs = load_pairs(paths)?;
+    let mut review_store = load_review(paths, now)?;
+    let mut accepted = 0usize;
+    let mut rejected_count = 0usize;
+    let mut invalid = Vec::new();
+
+    for decision in file.decisions {
+        let source = match TrackKey::from_str(&decision.source) {
+            Ok(key) => key,
+            Err(err) => {
+                invalid.push(RejectedDecision {
+                    source: decision.source,
+                    reason: err.to_string(),
+                });
+                continue;
+            }
+        };
+        let expected_target = source.service().opposite();
+
+        match decision.action.as_str() {
+            "accept" => {
+                let Some(raw_target) = decision.target.as_deref() else {
+                    invalid.push(RejectedDecision {
+                        source: decision.source,
+                        reason: "accept 판정에는 target 곡 키가 필요합니다.".to_string(),
+                    });
+                    continue;
+                };
+                let target = match TrackKey::from_str(raw_target) {
+                    Ok(key) => key,
+                    Err(err) => {
+                        invalid.push(RejectedDecision {
+                            source: decision.source,
+                            reason: format!("target 형식 오류: {err}"),
+                        });
+                        continue;
+                    }
+                };
+                if target.service() != expected_target {
+                    invalid.push(RejectedDecision {
+                        source: decision.source,
+                        reason: format!(
+                            "방향이 맞지 않습니다. {expected_target} 곡 키여야 합니다: {raw_target}"
+                        ),
+                    });
+                    continue;
+                }
+                pairs.upsert_pair(&source, &target, DecidedBy::Review, None, now);
+                review_store.remove_item(&source, expected_target, now);
+                accepted += 1;
+            }
+            "reject" => {
+                pairs.upsert_rejected(&source, expected_target, now);
+                review_store.remove_item(&source, expected_target, now);
+                rejected_count += 1;
+            }
+            other => {
+                invalid.push(RejectedDecision {
+                    source: decision.source,
+                    reason: format!(
+                        "알 수 없는 action입니다('{other}'). accept 또는 reject여야 합니다."
+                    ),
+                });
+            }
+        }
+    }
+
+    save_pairs(paths, &pairs)?;
+    save_review(paths, &review_store)?;
+
+    Ok(ReviewApplyOutput {
+        schema_version: MUSIC_SCHEMA_VERSION,
+        accepted,
+        rejected_count,
+        invalid,
+    })
+}

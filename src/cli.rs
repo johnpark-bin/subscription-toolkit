@@ -182,6 +182,15 @@ pub enum Command {
         #[command(subcommand)]
         command: QuotaCommand,
     },
+    /// 음악 라이브러리 동기화(Spotify ↔ YouTube Music).
+    #[command(
+        help_template = "{about-with-newline}\n사용법: {usage}\n\n명령:\n{subcommands}\n\n옵션:\n{options}"
+    )]
+    Music {
+        /// 음악 동기화 하위 명령.
+        #[command(subcommand)]
+        command: MusicCommand,
+    },
     /// 저장한 API 데이터를 삭제합니다.
     #[command(help_template = "{about-with-newline}\n사용법: {usage}\n\n옵션:\n{options}")]
     Purge {
@@ -578,6 +587,7 @@ async fn dispatch(cli: Cli) -> Result<i32, AppError> {
         Command::Browser { command } => browser_command(&paths, command, write_cost).await,
         Command::Quota { command } => quota_command(&paths, command, write_cost).await,
         Command::History { command } => history_command(&paths, command, write_cost).await,
+        Command::Music { command } => music_command(&paths, command).await,
         Command::Purge { tokens, yes } => purge_command(&paths, tokens, yes),
     }
 }
@@ -1895,4 +1905,385 @@ fn purge_command(paths: &Paths, tokens: bool, yes: bool) -> Result<i32, AppError
         println!("토큰을 삭제했습니다. 다시 사용하려면 로그인하세요.");
     }
     Ok(0)
+}
+
+/// 음악 서비스 선택 인자.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum MusicServiceArg {
+    /// Spotify.
+    Spotify,
+    /// YouTube Music.
+    Ytmusic,
+}
+
+impl From<MusicServiceArg> for crate::music::Service {
+    fn from(arg: MusicServiceArg) -> Self {
+        match arg {
+            MusicServiceArg::Spotify => Self::Spotify,
+            MusicServiceArg::Ytmusic => Self::YtMusic,
+        }
+    }
+}
+
+/// 음악 라이브러리 동기화 하위 명령.
+#[derive(Debug, Subcommand)]
+#[command(
+    help_template = "{about-with-newline}\n사용법: {usage}\n\n명령:\n{subcommands}\n\n옵션:\n{options}"
+)]
+pub enum MusicCommand {
+    /// Spotify 인증을 관리합니다.
+    #[command(
+        help_template = "{about-with-newline}\n사용법: {usage}\n\n명령:\n{subcommands}\n\n옵션:\n{options}"
+    )]
+    Auth {
+        /// Spotify 인증 하위 명령.
+        #[command(subcommand)]
+        command: MusicAuthCommand,
+    },
+    /// 원본 라이브러리를 읽어 스냅샷을 저장합니다.
+    #[command(help_template = "{about-with-newline}\n사용법: {usage}\n\n옵션:\n{options}")]
+    Pull {
+        /// 읽어 올 원본 서비스.
+        #[arg(long, value_enum)]
+        from: MusicServiceArg,
+        /// Spotify 내보내기 디렉터리 또는 ZIP 파일(지정 시 네트워크 미사용).
+        #[arg(long)]
+        export: Option<PathBuf>,
+        /// YouTube Music 브라우저 디버깅 포트.
+        #[arg(long, default_value_t = 9222)]
+        port: u16,
+        /// 요청 사이 기본 지연(ms).
+        #[arg(long, default_value_t = 1_500)]
+        delay_ms: u64,
+        /// 요청 사이 무작위 지터 상한(ms).
+        #[arg(long, default_value_t = 500)]
+        jitter_ms: u64,
+        /// 요약을 JSON으로 출력합니다.
+        #[arg(long)]
+        json: bool,
+    },
+    /// 아직 쌍이 없는 곡의 후보를 검색하고 점수화합니다(계정 쓰기 없음).
+    #[command(help_template = "{about-with-newline}\n사용법: {usage}\n\n옵션:\n{options}")]
+    Match {
+        /// 매칭 대상 서비스.
+        #[arg(long, value_enum)]
+        to: MusicServiceArg,
+        /// YouTube Music 검색용 브라우저 디버깅 포트.
+        #[arg(long, default_value_t = 9222)]
+        port: u16,
+        /// 이번 실행에서 검색할 최대 곡 수.
+        #[arg(long)]
+        limit: Option<usize>,
+        /// 요청 사이 기본 지연(ms).
+        #[arg(long, default_value_t = 1_500)]
+        delay_ms: u64,
+        /// 요청 사이 무작위 지터 상한(ms).
+        #[arg(long, default_value_t = 500)]
+        jitter_ms: u64,
+        /// 요약을 JSON으로 출력합니다.
+        #[arg(long)]
+        json: bool,
+    },
+    /// 검토 대기 항목 조회와 판정 반영.
+    #[command(
+        help_template = "{about-with-newline}\n사용법: {usage}\n\n명령:\n{subcommands}\n\n옵션:\n{options}"
+    )]
+    Review {
+        /// 검토 하위 명령.
+        #[command(subcommand)]
+        command: MusicReviewCommand,
+    },
+}
+
+/// Spotify 인증 하위 명령.
+#[derive(Debug, Subcommand)]
+#[command(
+    help_template = "{about-with-newline}\n사용법: {usage}\n\n명령:\n{subcommands}\n\n옵션:\n{options}"
+)]
+pub enum MusicAuthCommand {
+    /// Spotify PKCE 로그인을 수행합니다.
+    #[command(help_template = "{about-with-newline}\n사용법: {usage}\n\n옵션:\n{options}")]
+    Login {
+        /// Spotify 앱 Client ID.
+        #[arg(long)]
+        client_id: Option<String>,
+        /// 브라우저를 자동으로 열지 않고 주소만 출력합니다.
+        #[arg(long)]
+        no_browser: bool,
+    },
+    /// Spotify 인증 상태를 확인합니다.
+    #[command(help_template = "{about-with-newline}\n사용법: {usage}\n\n옵션:\n{options}")]
+    Status {
+        /// 상태를 JSON으로 출력합니다.
+        #[arg(long)]
+        json: bool,
+    },
+    /// 저장된 Spotify 토큰을 삭제합니다.
+    #[command(help_template = "{about-with-newline}\n사용법: {usage}\n\n옵션:\n{options}")]
+    Logout,
+}
+
+/// 검토 대기 하위 명령.
+#[derive(Debug, Subcommand)]
+#[command(
+    help_template = "{about-with-newline}\n사용법: {usage}\n\n명령:\n{subcommands}\n\n옵션:\n{options}"
+)]
+pub enum MusicReviewCommand {
+    /// 검토 대기 목록을 출력합니다.
+    #[command(help_template = "{about-with-newline}\n사용법: {usage}\n\n옵션:\n{options}")]
+    List {
+        /// 대상 서비스.
+        #[arg(long, value_enum)]
+        to: MusicServiceArg,
+        /// JSON으로 출력합니다.
+        #[arg(long)]
+        json: bool,
+    },
+    /// 외부 판정 JSON 파일을 검증·반영합니다.
+    #[command(help_template = "{about-with-newline}\n사용법: {usage}\n\n옵션:\n{options}")]
+    Apply {
+        /// 판정 파일 경로(`-`이면 표준 입력).
+        #[arg(long)]
+        file: String,
+        /// 결과를 JSON으로 출력합니다.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+fn build_spotify_client(paths: &Paths) -> Result<crate::spotify::HttpSpotifyClient, AppError> {
+    let token_source = auth::spotify::resolve_spotify_token_source(paths)?;
+    crate::spotify::HttpSpotifyClient::from_env(Arc::from(token_source)).map_err(AppError::from)
+}
+
+async fn music_command(paths: &Paths, command: MusicCommand) -> Result<i32, AppError> {
+    let now = Utc::now();
+    match command {
+        MusicCommand::Auth { command } => music_auth_command(paths, command).await,
+        MusicCommand::Pull {
+            from,
+            export,
+            port,
+            delay_ms,
+            jitter_ms,
+            json,
+        } => {
+            let _lock = DataLock::acquire(paths)?;
+            let from_svc: crate::music::Service = from.into();
+            let summary = match from_svc {
+                crate::music::Service::Spotify => {
+                    if let Some(export_path) = export {
+                        crate::music::pull_spotify_from_export(paths, &export_path, now)?
+                    } else {
+                        let api = build_spotify_client(paths)?;
+                        crate::music::pull_spotify_from_api(paths, &api, now).await?
+                    }
+                }
+                crate::music::Service::YtMusic => {
+                    if export.is_some() {
+                        return Err(AppError::Usage(
+                            "--export 옵션은 --from spotify에서만 사용할 수 있습니다.".to_string(),
+                        ));
+                    }
+                    let cdp = CdpClient::attach(port)
+                        .await
+                        .map_err(|err| AppError::Config(err.to_string()))?;
+                    let options = crate::browser::music::YtMusicReadOptions {
+                        delay_ms,
+                        jitter_ms,
+                        ..Default::default()
+                    };
+                    let mut client = crate::browser::music::CdpYtMusicClient::new(cdp, options);
+                    let result =
+                        crate::music::pull_ytmusic_from_browser(paths, &mut client, now).await;
+                    client.into_inner().close().await;
+                    result?
+                }
+            };
+            if json {
+                let text = serde_json::to_string_pretty(&summary)
+                    .map_err(|err| AppError::json("pull 결과 직렬화 실패", err))?;
+                println!("{text}");
+            } else {
+                println!(
+                    "스냅샷 저장({}): 좋아요 {}곡, 플레이리스트 {}개({}곡), 제외 {}개, 건너뛴 플레이리스트 {}개",
+                    summary.from,
+                    summary.likes,
+                    summary.playlists,
+                    summary.playlist_items,
+                    summary.unsupported,
+                    summary.skipped_playlists
+                );
+            }
+            Ok(0)
+        }
+        MusicCommand::Match {
+            to,
+            port,
+            limit,
+            delay_ms,
+            jitter_ms,
+            json,
+        } => {
+            let _lock = DataLock::acquire(paths)?;
+            let to_svc: crate::music::Service = to.into();
+            let summary = match to_svc {
+                crate::music::Service::Spotify => {
+                    let api = build_spotify_client(paths)?;
+                    let mut searcher = crate::music::SpotifySearcher::new(&api);
+                    crate::music::match_tracks(paths, to_svc, &mut searcher, limit, now).await?
+                }
+                crate::music::Service::YtMusic => {
+                    let cdp = CdpClient::attach(port)
+                        .await
+                        .map_err(|err| AppError::Config(err.to_string()))?;
+                    let options = crate::browser::music::YtMusicReadOptions {
+                        delay_ms,
+                        jitter_ms,
+                        ..Default::default()
+                    };
+                    let mut client = crate::browser::music::CdpYtMusicClient::new(cdp, options);
+                    let mut searcher = crate::music::YtMusicSearcher::new(&mut client);
+                    let result =
+                        crate::music::match_tracks(paths, to_svc, &mut searcher, limit, now).await;
+                    client.into_inner().close().await;
+                    result?
+                }
+            };
+            if json {
+                let text = serde_json::to_string_pretty(&summary)
+                    .map_err(|err| AppError::json("match 결과 직렬화 실패", err))?;
+                println!("{text}");
+            } else {
+                println!(
+                    "매칭 완료(→ {}): 검색 {}, 자동 확정 {}, 검토 {}, 매칭 없음 {}, 기존 쌍 {}, 남음 {}",
+                    summary.to,
+                    summary.searched,
+                    summary.auto_matched,
+                    summary.review,
+                    summary.unmatched,
+                    summary.already_paired,
+                    summary.remaining
+                );
+            }
+            Ok(0)
+        }
+        MusicCommand::Review { command } => match command {
+            MusicReviewCommand::List { to, json } => {
+                let output = crate::music::review_list(paths, to.into(), now)?;
+                if json {
+                    let text = serde_json::to_string_pretty(&output)
+                        .map_err(|err| AppError::json("검토 목록 직렬화 실패", err))?;
+                    println!("{text}");
+                } else if output.items.is_empty() {
+                    println!("검토 대기 항목이 없습니다.");
+                } else {
+                    for item in &output.items {
+                        println!(
+                            "[{}] {} — {} ({}개 후보)",
+                            match item.state {
+                                crate::music::ReviewState::Review => "검토",
+                                crate::music::ReviewState::Unmatched => "없음",
+                            },
+                            item.source.key,
+                            item.source.title,
+                            item.candidates.len()
+                        );
+                    }
+                }
+                Ok(0)
+            }
+            MusicReviewCommand::Apply { file, json } => {
+                let _lock = DataLock::acquire(paths)?;
+                let bytes = if file == "-" {
+                    let mut buf = Vec::new();
+                    std::io::Read::read_to_end(&mut std::io::stdin(), &mut buf)
+                        .map_err(|err| AppError::io("표준 입력을 읽을 수 없습니다", err))?;
+                    buf
+                } else {
+                    std::fs::read(&file).map_err(|err| {
+                        AppError::io(format!("판정 파일을 읽을 수 없습니다: {file}"), err)
+                    })?
+                };
+                let result = crate::music::review_apply(paths, &bytes, now)?;
+                if json {
+                    let text = serde_json::to_string_pretty(&result)
+                        .map_err(|err| AppError::json("판정 반영 결과 직렬화 실패", err))?;
+                    println!("{text}");
+                } else {
+                    println!(
+                        "판정 반영: 승인 {}, 거절 {}, 거부(오류) {}",
+                        result.accepted,
+                        result.rejected_count,
+                        result.invalid.len()
+                    );
+                    for bad in &result.invalid {
+                        eprintln!("거부({}): {}", bad.source, bad.reason);
+                    }
+                }
+                if result.invalid.is_empty() {
+                    Ok(0)
+                } else {
+                    Ok(5)
+                }
+            }
+        },
+    }
+}
+
+async fn music_auth_command(paths: &Paths, command: MusicAuthCommand) -> Result<i32, AppError> {
+    match command {
+        MusicAuthCommand::Login {
+            client_id,
+            no_browser,
+        } => {
+            let store = auth::spotify::SpotifyTokenStore::new(paths.clone());
+            let resolved_id = match client_id.filter(|v| !v.trim().is_empty()) {
+                Some(id) => id,
+                None => store
+                    .load()?
+                    .map(|t| t.client_id)
+                    .filter(|v| !v.trim().is_empty())
+                    .ok_or_else(|| {
+                        AppError::Usage(
+                            "Spotify Client ID가 필요합니다. `--client-id <id>`를 지정하세요."
+                                .to_string(),
+                        )
+                    })?,
+            };
+            let config = auth::spotify::SpotifyOAuthConfig::from_env(resolved_id)?;
+            let options = auth::spotify::SpotifyLoginOptions { no_browser };
+            let outcome = auth::spotify::login_spotify(&options, &config, &store).await?;
+            println!("Spotify 로그인 완료: {}", outcome.token_path);
+            Ok(0)
+        }
+        MusicAuthCommand::Status { json } => {
+            let status = auth::spotify::spotify_status(paths)?;
+            if json {
+                let text = serde_json::to_string_pretty(&status.to_json())
+                    .map_err(|err| AppError::json("Spotify 인증 상태 직렬화 실패", err))?;
+                println!("{text}");
+            } else if status.logged_in {
+                println!(
+                    "Spotify: 로그인됨 (갱신 토큰: {})",
+                    if status.has_refresh_token {
+                        "있음"
+                    } else {
+                        "없음"
+                    }
+                );
+            } else {
+                println!("Spotify: 로그아웃 상태 (`stk music auth login --client-id <id>`)");
+            }
+            Ok(0)
+        }
+        MusicAuthCommand::Logout => {
+            if auth::spotify::spotify_logout(paths)? {
+                println!("Spotify 토큰을 삭제했습니다.");
+            } else {
+                println!("삭제할 Spotify 토큰이 없습니다.");
+            }
+            Ok(0)
+        }
+    }
 }
