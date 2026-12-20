@@ -163,8 +163,86 @@ pub struct MatchSummary {
     pub remaining: usize,
 }
 
-/// 원본 스냅샷에서 아직 쌍/거절/검토 상태가 없는 곡을 검색해 점수화·판정한다.
-pub async fn match_tracks(
+/// 외부 에이전트가 보완한 검색어·별칭 힌트.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueryHint {
+    /// 원본 곡 키(`spotify:...`).
+    pub source: String,
+    /// 검색에 함께 사용할 대체 쿼리.
+    #[serde(default)]
+    pub queries: Vec<String>,
+    /// 원본 제목의 교차 문자/번역 별칭.
+    #[serde(default)]
+    pub titles: Vec<String>,
+    /// 원본 아티스트의 교차 문자/번역 별칭.
+    #[serde(default)]
+    pub artists: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct QueryHintsFile {
+    schema_version: u32,
+    hints: Vec<QueryHint>,
+}
+
+/// 원본 곡 키로 조회하는 검색 힌트 테이블.
+pub type QueryHintMap = HashMap<TrackKey, QueryHint>;
+
+/// 외부 판정 JSON 파일에서 검색 힌트를 읽는다.
+pub fn load_query_hints(path: &Path) -> Result<QueryHintMap, AppError> {
+    let raw = std::fs::read_to_string(path).map_err(|err| {
+        AppError::Config(format!(
+            "검색 힌트 파일을 읽을 수 없습니다({}): {err}",
+            path.display()
+        ))
+    })?;
+    let file: QueryHintsFile = serde_json::from_str(&raw).map_err(|err| {
+        AppError::Config(format!(
+            "검색 힌트 JSON을 해석할 수 없습니다({}): {err}",
+            path.display()
+        ))
+    })?;
+    if file.schema_version != 1 {
+        return Err(AppError::Config(format!(
+            "지원하지 않는 검색 힌트 schema_version: {}",
+            file.schema_version
+        )));
+    }
+    let mut out = HashMap::new();
+    for hint in file.hints {
+        let key = TrackKey::from_str(&hint.source).map_err(|err| {
+            AppError::Config(format!(
+                "검색 힌트 원본 키가 잘못되었습니다({}): {err}",
+                hint.source
+            ))
+        })?;
+        out.insert(key, hint);
+    }
+    Ok(out)
+}
+
+fn apply_query_hint(track: &Track, hint: &QueryHint) -> Track {
+    let mut out = track.clone();
+    if !hint.titles.is_empty() {
+        let mut title = track.title.clone();
+        let lower = title.to_lowercase();
+        for alias in &hint.titles {
+            let alias = alias.trim();
+            if !alias.is_empty() && !lower.contains(&alias.to_lowercase()) {
+                title = format!("{title} ({alias})");
+            }
+        }
+        out.title = title;
+    }
+    if !hint.artists.is_empty() {
+        // 로컬라이즈된 공식 결과와 바로 맞도록 힌트 아티스트를 우선 사용한다.
+        out.artists = hint.artists.clone();
+    }
+    out
+}
+
+/// 검색 힌트를 사용해 원본 스냅샷의 미매칭 곡을 검색·점수화·판정한다.
+pub async fn match_tracks_with_hints(
     paths: &Paths,
     target: Service,
     searcher: &mut dyn TrackSearcher,
