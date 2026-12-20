@@ -1,0 +1,36 @@
+{
+  "tracks": [
+    {
+      "artist": "Dawn Chorus",
+      "album": "Morning Light",
+      "track": "Blue Horizon",
+      "uri": "spotify:track:1001exactABC"
+    },
+    {
+      "artist": "Dawn Chorus",
+      "album": "Morning Light",
+      "track": "Blue Horizon",
+      "uri": "spotify:track:1001exactABC"
+    },
+    {
+      "artist": "Missing Uri Artist",
+      "album": "Unknown",
+      "track": "No Uri Song"
+    },
+    {
+      "artist": "Local Only",
+      "album": "Local",
+      "track": "Local File",
+      "uri": "spotify:local:local:local:song:123"
+    }
+  ],
+  "albums": [
+    {
+      "artist": "Ignored",
+      "album": "Ignored Album",
+      "uri": "spotify:album:ignored123"
+    }
+  ],
+  "shows": [],
+  "unknownField": true
+}
