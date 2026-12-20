@@ -587,7 +587,7 @@ async fn dispatch(cli: Cli) -> Result<i32, AppError> {
         Command::Browser { command } => browser_command(&paths, command, write_cost).await,
         Command::Quota { command } => quota_command(&paths, command, write_cost).await,
         Command::History { command } => history_command(&paths, command, write_cost).await,
-        Command::Music { command } => music_command(&paths, command).await,
+        Command::Music { command } => music_command(&paths, command, write_cost).await,
         Command::Purge { tokens, yes } => purge_command(&paths, tokens, yes),
     }
 }
@@ -1993,6 +1993,84 @@ pub enum MusicCommand {
         #[command(subcommand)]
         command: MusicReviewCommand,
     },
+    /// 확정 쌍과 대상 상태를 비교해 쓰기 계획을 계산합니다(쓰기 없음).
+    #[command(help_template = "{about-with-newline}\n사용법: {usage}\n\n옵션:\n{options}")]
+    Plan {
+        /// 대상 서비스.
+        #[arg(long, value_enum)]
+        to: MusicServiceArg,
+        /// 동기화할 유형(쉼표 구분).
+        #[arg(
+            long,
+            value_enum,
+            value_delimiter = ',',
+            default_value = "likes,playlists"
+        )]
+        types: Vec<MusicSyncTypeArg>,
+        /// 복사할 플레이리스트 ID 또는 제목(반복 지정 가능).
+        #[arg(long)]
+        playlist: Vec<String>,
+        /// YouTube 대상 계정(`source` 또는 `target`).
+        #[arg(long, value_enum, default_value = "target")]
+        account: Account,
+        /// 요약을 JSON으로 출력합니다.
+        #[arg(long)]
+        json: bool,
+    },
+    /// 확정된 곡을 대상 계정으로 복사합니다(추가 전용).
+    #[command(help_template = "{about-with-newline}\n사용법: {usage}\n\n옵션:\n{options}")]
+    Push {
+        /// 대상 서비스.
+        #[arg(long, value_enum)]
+        to: MusicServiceArg,
+        /// 동기화할 유형(쉼표 구분).
+        #[arg(
+            long,
+            value_enum,
+            value_delimiter = ',',
+            default_value = "likes,playlists"
+        )]
+        types: Vec<MusicSyncTypeArg>,
+        /// 복사할 플레이리스트 ID 또는 제목(반복 지정 가능).
+        #[arg(long)]
+        playlist: Vec<String>,
+        /// 유형별 최대 쓰기 수.
+        #[arg(long)]
+        limit: Option<usize>,
+        /// YouTube 하루 쿼터 예산(units). 기본: 장부 값 또는 9500.
+        #[arg(long)]
+        budget: Option<u64>,
+        /// YouTube 대상 계정(`source` 또는 `target`).
+        #[arg(long, value_enum, default_value = "target")]
+        account: Account,
+        /// 쓰기 없이 예상 결과만 출력합니다.
+        #[arg(long)]
+        dry_run: bool,
+        /// 확인 없이 실행합니다.
+        #[arg(long)]
+        yes: bool,
+        /// 결과를 JSON으로 출력합니다.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// 동기화 유형 선택 인자.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum MusicSyncTypeArg {
+    /// 좋아요 곡.
+    Likes,
+    /// 플레이리스트.
+    Playlists,
+}
+
+impl From<MusicSyncTypeArg> for crate::music::MusicSyncType {
+    fn from(arg: MusicSyncTypeArg) -> Self {
+        match arg {
+            MusicSyncTypeArg::Likes => Self::Likes,
+            MusicSyncTypeArg::Playlists => Self::Playlists,
+        }
+    }
 }
 
 /// Spotify 인증 하위 명령.
@@ -2056,7 +2134,11 @@ fn build_spotify_client(paths: &Paths) -> Result<crate::spotify::HttpSpotifyClie
     crate::spotify::HttpSpotifyClient::from_env(Arc::from(token_source)).map_err(AppError::from)
 }
 
-async fn music_command(paths: &Paths, command: MusicCommand) -> Result<i32, AppError> {
+async fn music_command(
+    paths: &Paths,
+    command: MusicCommand,
+    write_cost: Option<u64>,
+) -> Result<i32, AppError> {
     let now = Utc::now();
     match command {
         MusicCommand::Auth { command } => music_auth_command(paths, command).await,
@@ -2228,6 +2310,170 @@ async fn music_command(paths: &Paths, command: MusicCommand) -> Result<i32, AppE
                 }
             }
         },
+        MusicCommand::Plan {
+            to,
+            types,
+            playlist,
+            account,
+            json,
+        } => {
+            let to_svc: crate::music::Service = to.into();
+            let source_svc = to_svc.opposite();
+            let Some(source) = crate::music::load_music_snapshot(paths, source_svc, now)? else {
+                return Err(AppError::Config(format!(
+                    "{source_svc} 스냅샷이 없습니다. 먼저 `stk music pull --from {source_svc}`를 실행하세요."
+                )));
+            };
+            let pairs = crate::music::load_pairs(paths)?;
+            let review = crate::music::load_review(paths, now)?;
+            let journal = Journal::open(paths, now)?;
+            let sync_types: Vec<_> = types.into_iter().map(Into::into).collect();
+            let target_state = match to_svc {
+                crate::music::Service::YtMusic => {
+                    let api = build_api(paths, account)?;
+                    crate::music::fetch_ytmusic_target_state(api.as_ref()).await?
+                }
+                crate::music::Service::Spotify => {
+                    return Err(AppError::Config(
+                        "Spotify 대상 plan은 다음 작업(T8)에서 연결됩니다.".to_string(),
+                    ));
+                }
+            };
+            let plan = crate::music::build_music_plan(
+                &source,
+                to_svc,
+                &target_state,
+                &pairs,
+                &review,
+                &journal,
+                &sync_types,
+                &playlist,
+            );
+            let daily_budget = QuotaLedger::peek(paths, now)
+                .map(|s| s.limit)
+                .unwrap_or(DEFAULT_BUDGET);
+            let summary = plan.summary(to_svc, write_cost, daily_budget);
+            if json {
+                let text = serde_json::to_string_pretty(&summary)
+                    .map_err(|err| AppError::json("plan 요약 직렬화 실패", err))?;
+                println!("{text}");
+            } else {
+                println!(
+                    "계획(→ {}): 좋아요 +{}, 플레이리스트 생성 +{}, 항목 +{}, 건너뜀(쌍 없음 {}, 검토 대기 {})",
+                    summary.to,
+                    summary.likes_to_add,
+                    summary.playlists_to_create,
+                    summary.items_to_add,
+                    summary.skipped_no_pair,
+                    summary.skipped_review
+                );
+                if let Some(q) = &summary.quota {
+                    println!(
+                        "예상 쿼터: {} units (약 {}일, 단가 {})",
+                        q.estimated_units, q.estimated_days, q.write_cost
+                    );
+                }
+                for w in &summary.warnings {
+                    eprintln!("경고: {w}");
+                }
+            }
+            Ok(0)
+        }
+        MusicCommand::Push {
+            to,
+            types,
+            playlist,
+            limit,
+            budget,
+            account,
+            dry_run,
+            yes,
+            json,
+        } => {
+            let _lock = DataLock::acquire(paths)?;
+            let to_svc: crate::music::Service = to.into();
+            let source_svc = to_svc.opposite();
+            let Some(source) = crate::music::load_music_snapshot(paths, source_svc, now)? else {
+                return Err(AppError::Config(format!(
+                    "{source_svc} 스냅샷이 없습니다. 먼저 `stk music pull --from {source_svc}`를 실행하세요."
+                )));
+            };
+            let pairs = crate::music::load_pairs(paths)?;
+            let review = crate::music::load_review(paths, now)?;
+            let journal = Journal::open(paths, now)?;
+            let sync_types: Vec<_> = types.into_iter().map(Into::into).collect();
+            let summary = match to_svc {
+                crate::music::Service::YtMusic => {
+                    let api = build_api(paths, account)?;
+                    let target_state =
+                        crate::music::fetch_ytmusic_target_state(api.as_ref()).await?;
+                    let plan = crate::music::build_music_plan(
+                        &source,
+                        to_svc,
+                        &target_state,
+                        &pairs,
+                        &review,
+                        &journal,
+                        &sync_types,
+                        &playlist,
+                    );
+                    if !dry_run && plan.total_writes() > 0 {
+                        let prompt = format!(
+                            "YouTube Music에 좋아요 {}곡, 플레이리스트 {}개, 항목 {}곡을 추가합니다.",
+                            plan.likes_to_add.len(),
+                            plan.playlists_to_create(),
+                            plan.items_to_add()
+                        );
+                        if !confirm(&prompt, yes)? {
+                            eprintln!("취소했습니다.");
+                            return Ok(0);
+                        }
+                    }
+                    let effective_budget = budget
+                        .or_else(|| QuotaLedger::peek(paths, now).map(|s| s.limit))
+                        .unwrap_or(DEFAULT_BUDGET);
+                    let options = crate::music::YtMusicPushOptions {
+                        limit,
+                        budget: effective_budget,
+                        write_cost,
+                        dry_run,
+                    };
+                    crate::music::push_to_ytmusic(paths, api.as_ref(), &plan, &options, now).await?
+                }
+                crate::music::Service::Spotify => {
+                    return Err(AppError::Config(
+                        "Spotify 대상 push는 다음 작업(T8)에서 연결됩니다.".to_string(),
+                    ));
+                }
+            };
+            if json {
+                let text = serde_json::to_string_pretty(&summary)
+                    .map_err(|err| AppError::json("push 결과 직렬화 실패", err))?;
+                println!("{text}");
+            } else {
+                println!(
+                    "실행 완료(→ {}): 좋아요 {}/{}/{}, 플레이리스트 {}/{}/{}, 항목 {}/{}/{} (성공/건너뜀/실패)",
+                    summary.to,
+                    summary.likes.success,
+                    summary.likes.skipped,
+                    summary.likes.failed,
+                    summary.playlists.success,
+                    summary.playlists.skipped,
+                    summary.playlists.failed,
+                    summary.playlist_items.success,
+                    summary.playlist_items.skipped,
+                    summary.playlist_items.failed
+                );
+            }
+            if summary.likes.failed > 0
+                || summary.playlists.failed > 0
+                || summary.playlist_items.failed > 0
+            {
+                Ok(5)
+            } else {
+                Ok(0)
+            }
+        }
     }
 }
 
