@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::browser::cdp::{CdpClient, CdpError, PageResponse};
 use crate::browser::jitter::Jitter;
@@ -343,6 +343,12 @@ fn find_continuation(node: &Value) -> Option<String> {
 fn collect_tracks(node: &Value, out: &mut Vec<Track>, seen: &mut HashSet<String>) {
     match node {
         Value::Object(map) => {
+            if let Some(renderer) = map.get("musicCardShelfRenderer")
+                && let Some(track) = parse_card_shelf_track(renderer)
+                && seen.insert(track.key.id().to_string())
+            {
+                out.push(track);
+            }
             if let Some(renderer) = map.get("musicResponsiveListItemRenderer") {
                 if let Some(track) = parse_track_renderer(renderer)
                     && seen.insert(track.key.id().to_string())
@@ -362,6 +368,34 @@ fn collect_tracks(node: &Value, out: &mut Vec<Track>, seen: &mut HashSet<String>
         }
         _ => {}
     }
+}
+
+fn parse_card_shelf_track(renderer: &Value) -> Option<Track> {
+    let title_runs = renderer
+        .get("title")
+        .and_then(|t| t.get("runs"))
+        .and_then(Value::as_array)?;
+    let subtitle_runs = renderer
+        .get("subtitle")
+        .and_then(|s| s.get("runs"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let synthetic = json!({
+        "flexColumns": [
+            {
+                "musicResponsiveListItemFlexColumnRenderer": {
+                    "text": { "runs": title_runs }
+                }
+            },
+            {
+                "musicResponsiveListItemFlexColumnRenderer": {
+                    "text": { "runs": subtitle_runs }
+                }
+            }
+        ]
+    });
+    parse_track_renderer(&synthetic)
 }
 
 fn parse_track_renderer(renderer: &Value) -> Option<Track> {
@@ -1305,6 +1339,64 @@ mod tests {
         assert_eq!(tracks[1].album, None);
         assert_eq!(tracks[1].duration_ms, Some(242_000));
         assert_eq!(tracks[1].kind, TrackKind::Video);
+    }
+
+    #[test]
+    fn parse_search_response_reads_top_result_card_shelf() {
+        let fixture = json!({
+            "contents": {
+                "tabbedSearchResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [{
+                                        "musicCardShelfRenderer": {
+                                            "title": {
+                                                "runs": [{
+                                                    "text": "봄날",
+                                                    "navigationEndpoint": {
+                                                        "watchEndpoint": {
+                                                            "videoId": "ZO1xdXOXarc",
+                                                            "watchEndpointMusicSupportedConfigs": {
+                                                                "watchEndpointMusicConfig": {
+                                                                    "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }]
+                                            },
+                                            "subtitle": {
+                                                "runs": [
+                                                    { "text": "노래" },
+                                                    { "text": " • " },
+                                                    { "text": "BTS (방탄소년단)" },
+                                                    { "text": " • " },
+                                                    { "text": "4:35" }
+                                                ]
+                                            },
+                                            "onTap": {
+                                                "watchEndpoint": { "videoId": "ZO1xdXOXarc" }
+                                            }
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+
+        let tracks = parse_search_response(&fixture);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].key.to_string(), "ytmusic:ZO1xdXOXarc");
+        assert_eq!(tracks[0].title, "봄날");
+        assert_eq!(tracks[0].artists, vec!["BTS (방탄소년단)"]);
+        assert_eq!(tracks[0].album, None);
+        assert_eq!(tracks[0].duration_ms, Some(275_000));
+        assert_eq!(tracks[0].kind, TrackKind::Song);
     }
 
     #[test]

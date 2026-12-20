@@ -115,7 +115,7 @@ pub fn normalize_track(track: &Track) -> NormalizedTrack {
     // 아티스트 중복 제거(순서 유지).
     let mut artists = Vec::new();
     for artist in raw_artists {
-        let norm = normalize_text(&artist);
+        let norm = normalize_text(&strip_parenthetical_alias(&artist));
         if !norm.is_empty() && !artists.contains(&norm) {
             artists.push(norm);
         }
@@ -183,6 +183,25 @@ pub fn search_queries(source: &Track, target: Service) -> Vec<String> {
 
 fn nfkc_lower(input: &str) -> String {
     input.nfkc().collect::<String>().to_lowercase()
+}
+
+fn strip_parenthetical_alias(artist: &str) -> String {
+    let mut out = String::with_capacity(artist.len());
+    let mut depth = 0usize;
+    for ch in artist.chars() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' if depth > 0 => depth -= 1,
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        artist.trim().to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 fn strip_channel_suffix(artist: &str) -> String {
@@ -482,6 +501,12 @@ mod tests {
             kind: TrackKind::Song,
             added_at: None,
         }
+    }
+
+    #[test]
+    fn strips_parenthetical_artist_aliases() {
+        let track = normalize_track(&mk_track("Spring Day", &["BTS (방탄소년단)"], None));
+        assert_eq!(track.artists, vec!["bts"]);
     }
 
     #[test]

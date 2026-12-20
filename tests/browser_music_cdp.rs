@@ -236,6 +236,54 @@ async fn search_ytmusic_distinguishes_song_and_video() {
 }
 
 #[tokio::test]
+async fn search_ytmusic_reads_top_result_card_shelf() {
+    let body = json!({
+        "contents": {
+            "musicCardShelfRenderer": {
+                "title": {
+                    "runs": [{
+                        "text": "봄날",
+                        "navigationEndpoint": {
+                            "watchEndpoint": {
+                                "videoId": "ZO1xdXOXarc",
+                                "watchEndpointMusicSupportedConfigs": {
+                                    "watchEndpointMusicConfig": {
+                                        "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"
+                                    }
+                                }
+                            }
+                        }
+                    }]
+                },
+                "subtitle": {
+                    "runs": [
+                        { "text": "노래" },
+                        { "text": " • " },
+                        { "text": "BTS (방탄소년단)" },
+                        { "text": " • " },
+                        { "text": "4:35" }
+                    ]
+                },
+                "onTap": { "watchEndpoint": { "videoId": "ZO1xdXOXarc" } }
+            }
+        }
+    });
+    let fake = start_fake(vec![page_ok(body)]).await;
+    let mut cdp = CdpClient::connect(&fake.url).await.expect("CDP 연결 실패");
+
+    let tracks = search_ytmusic(&mut cdp, "BTS Spring Day", &fast_options())
+        .await
+        .expect("검색 실패");
+
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].key.to_string(), "ytmusic:ZO1xdXOXarc");
+    assert_eq!(tracks[0].title, "봄날");
+    assert_eq!(tracks[0].artists, vec!["BTS (방탄소년단)"]);
+    assert_eq!(tracks[0].duration_ms, Some(275_000));
+    assert_eq!(tracks[0].kind, TrackKind::Song);
+}
+
+#[tokio::test]
 async fn read_ytmusic_liked_merges_pages_and_stops_on_repeated_token() {
     let page1 = json!({
         "contents": {
