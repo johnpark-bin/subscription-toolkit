@@ -5,9 +5,11 @@
 
 use async_trait::async_trait;
 use chrono::{TimeZone, Utc};
+use std::collections::HashMap;
+
 use subscription_toolkit::music::{
-    LibrarySnapshot, Service, Track, TrackKey, TrackKind, TrackSearcher, load_music_snapshot,
-    load_pairs, match_tracks, save_music_snapshot,
+    LibrarySnapshot, QueryHint, QueryHintMap, Service, Track, TrackKey, TrackKind, TrackSearcher,
+    load_music_snapshot, load_pairs, match_tracks, match_tracks_with_hints, save_music_snapshot,
 };
 use subscription_toolkit::paths::Paths;
 
@@ -53,6 +55,95 @@ impl TrackSearcher for RecordingSearcher {
             Ok(Vec::new())
         }
     }
+}
+
+struct LocalizedSearcher {
+    result: Track,
+    queries: Vec<String>,
+}
+
+#[async_trait]
+impl TrackSearcher for LocalizedSearcher {
+    async fn search(
+        &mut self,
+        query: &str,
+    ) -> Result<Vec<Track>, subscription_toolkit::error::AppError> {
+        self.queries.push(query.to_string());
+        if query.contains("예쁘다") {
+            Ok(vec![self.result.clone()])
+        } else {
+            Ok(Vec::new())
+        }
+    }
+}
+
+#[tokio::test]
+async fn query_hints_localize_search_and_scoring_aliases() {
+    let dir = tempfile::tempdir().expect("임시 디렉터리");
+    let paths = Paths::with_root(dir.path());
+    let now = now();
+
+    let mut source_track = track(Service::Spotify, "spPretty", "Pretty U");
+    source_track.artists = vec!["SEVENTEEN".into()];
+    source_track.album = Some("FIRST 'LOVE&LETTER'".into());
+    let source = LibrarySnapshot {
+        service: Service::Spotify,
+        fetched_at: now,
+        likes: vec![source_track],
+        playlists: vec![],
+        unsupported_count: 0,
+        skipped_playlists: vec![],
+    };
+    save_music_snapshot(&paths, &source).expect("원본 스냅샷 저장");
+
+    let mut target_track = track(Service::YtMusic, "ytPretty", "예쁘다");
+    target_track.artists = vec!["세븐틴".into()];
+    target_track.album = Some("FIRST 'LOVE&LETTER'".into());
+    let target = LibrarySnapshot {
+        service: Service::YtMusic,
+        fetched_at: now,
+        likes: vec![],
+        playlists: vec![],
+        unsupported_count: 0,
+        skipped_playlists: vec![],
+    };
+    save_music_snapshot(&paths, &target).expect("대상 스냅샷 저장");
+
+    let mut hints = HashMap::new();
+    hints.insert(
+        TrackKey::spotify("spPretty").expect("키"),
+        QueryHint {
+            source: "spotify:spPretty".into(),
+            queries: vec!["세븐틴 예쁘다".into()],
+            titles: vec!["예쁘다".into()],
+            artists: vec!["세븐틴".into()],
+        },
+    );
+    let hints: QueryHintMap = hints;
+    let mut searcher = LocalizedSearcher {
+        result: target_track,
+        queries: vec![],
+    };
+    let summary = match_tracks_with_hints(
+        &paths,
+        Service::YtMusic,
+        &mut searcher,
+        None,
+        now,
+        Some(&hints),
+    )
+    .await
+    .expect("매칭");
+
+    assert_eq!(summary.auto_matched, 1);
+    assert_eq!(searcher.queries, vec!["세븐틴 예쁘다".to_string()]);
+    let pairs = load_pairs(&paths).expect("쌍");
+    assert!(
+        pairs
+            .pairs
+            .iter()
+            .any(|p| p.spotify.id() == "spPretty" && p.ytmusic.id() == "ytPretty")
+    );
 }
 
 #[tokio::test]

@@ -33,7 +33,7 @@ stk music auth login [--client-id <id>] [--no-browser]
 stk music auth status [--json]
 stk music auth logout
 stk music pull --from <spotify|ytmusic> [--export <dir|zip>] [--port 9222] [--delay-ms 1500] [--jitter-ms 500] [--json]
-stk music match --to <spotify|ytmusic> [--port 9222] [--limit N] [--delay-ms 1500] [--jitter-ms 500] [--json]
+stk music match --to <spotify|ytmusic> [--port 9222] [--query-hints <path>] [--limit N] [--delay-ms 1500] [--jitter-ms 500] [--json]
 stk music review list --to <spotify|ytmusic> [--json]
 stk music review apply --file <path|-> [--json]
 stk music plan --to <spotify|ytmusic> [--types likes,playlists] [--playlist <id|제목>]... [--account target] [--via api|browser] [--json]

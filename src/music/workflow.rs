@@ -4,6 +4,7 @@
 //! 테스트에서 가짜 구현으로 결정적으로 검증할 수 있게 한다.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::str::FromStr;
 
 use async_trait::async_trait;
@@ -169,6 +170,7 @@ pub async fn match_tracks(
     searcher: &mut dyn TrackSearcher,
     limit: Option<usize>,
     now: DateTime<Utc>,
+    query_hints: Option<&QueryHintMap>,
 ) -> Result<MatchSummary, AppError> {
     let source_service = target.opposite();
     let Some(snapshot) = load_music_snapshot(paths, source_service, now)? else {
@@ -209,12 +211,15 @@ pub async fn match_tracks(
 
     for track in pending.into_iter().take(run_count) {
         processed += 1;
+        let scoring_track = query_hints
+            .and_then(|hints| hints.get(&track.key))
+            .map_or_else(|| track.clone(), |hint| apply_query_hint(&track, hint));
         let local_candidates = local_index
             .as_ref()
-            .map(|index| local_title_candidates(index, &track))
+            .map(|index| local_title_candidates(index, &scoring_track))
             .unwrap_or_default();
         if !local_candidates.is_empty()
-            && let Decision::AutoMatched(winner) = decide(&track, &local_candidates)
+            && let Decision::AutoMatched(winner) = decide(&scoring_track, &local_candidates)
         {
             pairs.upsert_pair(
                 &track.key,
@@ -231,7 +236,14 @@ pub async fn match_tracks(
             continue;
         }
 
-        let queries = search_queries(&track, target);
+        let queries = query_hints
+            .and_then(|hints| hints.get(&track.key))
+            .map(|hint| {
+                let mut queries = hint.queries.clone();
+                queries.extend(search_queries(&track, target));
+                queries
+            })
+            .unwrap_or_else(|| search_queries(&track, target));
         let mut candidates = local_candidates;
         for query in queries.into_iter().take(2) {
             let found = searcher.search(&query).await?;
@@ -250,7 +262,7 @@ pub async fn match_tracks(
         }
         searched += 1;
 
-        match decide(&track, &candidates) {
+        match decide(&scoring_track, &candidates) {
             Decision::AutoMatched(winner) => {
                 pairs.upsert_pair(
                     &track.key,
@@ -306,6 +318,17 @@ pub async fn match_tracks(
         already_paired,
         remaining: total_pending.saturating_sub(processed),
     })
+}
+
+/// 검색 힌트 없이 원본 스냅샷에서 아직 쌍/거절/검토 상태가 없는 곡을 검색해 점수화·판정한다.
+pub async fn match_tracks(
+    paths: &Paths,
+    target: Service,
+    searcher: &mut dyn TrackSearcher,
+    limit: Option<usize>,
+    now: DateTime<Utc>,
+) -> Result<MatchSummary, AppError> {
+    match_tracks_with_hints(paths, target, searcher, limit, now, None).await
 }
 
 struct LocalCandidateIndex {

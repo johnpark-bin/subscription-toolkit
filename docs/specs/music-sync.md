@@ -129,7 +129,7 @@ stk music auth status [--json]
 stk music auth logout
 
 stk music pull --from <spotify|ytmusic> [--export <dir|zip>] [--port 9222] [--json]
-stk music match --to <spotify|ytmusic> [--port 9222] [--limit N] [--delay-ms N] [--jitter-ms N] [--json]
+stk music match --to <spotify|ytmusic> [--port 9222] [--query-hints <path>] [--limit N] [--delay-ms N] [--jitter-ms N] [--json]
 stk music review list --to <spotify|ytmusic> [--json]
 stk music review apply --file <path|->  [--json]
 stk music plan --to <spotify|ytmusic> [--types likes,playlists] [--playlist <id|제목>]... [--account target] [--via api|browser] [--json]
@@ -143,7 +143,7 @@ stk music status [--json]
 - 종료 코드는 기존 표(`docs/usage.md`)를 재사용한다: 0 성공(건너뜀·검토 대기 포함), 1 일반 오류, 2 사용법 오류, 3 인증 문제(Spotify 토큰 없음·만료, 브라우저 미로그인 포함), 4 YouTube 쿼터 예산 소진, 5 부분 실패 또는 재시도 필요(Spotify `429`가 재시도 후에도 지속되는 경우 포함).
 - `pull --from spotify`는 `--export`가 있으면 파일만 읽고 네트워크를 쓰지 않는다. 없으면 Web API를 쓴다.
 - `pull --from ytmusic`과 `match --to ytmusic`은 `--port`의 Chrome 세션이 필요하다. 페이싱은 기존 브라우저 경로의 `--delay-ms`·`--jitter-ms`·재시도 규칙을 따르고 탐지 회피는 넣지 않는다.
-- `match`는 검색만 하고 계정에 쓰지 않는다. `--limit`은 이번 실행에서 검색할 곡 수 상한이다.
+- `match`는 검색만 하고 계정에 쓰지 않는다. `--limit`은 이번 실행에서 검색할 곡 수 상한이다. `--query-hints <path>`는 외부 에이전트가 만든 JSON(`{"schema_version":1,"hints":[{"source":"spotify:...","queries":["..."],"titles":["..."],"artists":["..."]}]}`)의 로컬라이즈 검색어·별칭을 해당 곡에 적용한다. 프로그램 안에서 LLM을 호출하지 않는다.
 - `push --to ytmusic`은 기존 쿼터 장부(`data/quota.json`)와 `--budget`을 공유한다. 좋아요·플레이리스트 생성·항목 추가는 각 50 units다. YouTube Data API 검색(`search.list`, 100 units)은 쓰지 않는다.
 - `--via browser`는 `--to ytmusic`에서만 지원한다. 대상 상태는 저장된 YouTube Music 스냅샷(`pull --from ytmusic`)으로 계산하고(`plan`의 `quota`는 생략), 쓰기는 로그인된 Chrome 세션의 Innertube 요청으로 수행하며 쿼터 장부·`--budget`을 쓰지 않는다. 기본 페이싱은 3초 + 0~1.5초 지터다. 브라우저 프로필에 계정이 여러 개면 요청에 `X-Goog-AuthUser`(현재 세션 인덱스)를 붙이고 Studio 확인도 `?authuser=<인덱스>`로 연다.
 - `--json` 출력의 최상위에는 `schema_version`(정수)을 둔다. 필드 정의는 구현과 함께 `docs/usage.md`에 문서화한다.

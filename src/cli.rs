@@ -1992,6 +1992,9 @@ pub enum MusicCommand {
         /// YouTube Music 검색용 브라우저 디버깅 포트.
         #[arg(long, default_value_t = 9222)]
         port: u16,
+        /// 외부에서 생성한 검색어·별칭 힌트 JSON 파일.
+        #[arg(long)]
+        query_hints: Option<PathBuf>,
         /// 이번 실행에서 검색할 최대 곡 수.
         #[arg(long)]
         limit: Option<usize>,
@@ -2254,18 +2257,31 @@ async fn music_command(
         MusicCommand::Match {
             to,
             port,
+            query_hints,
             limit,
             delay_ms,
             jitter_ms,
             json,
         } => {
             let _lock = DataLock::acquire(paths)?;
+            let hints = query_hints
+                .as_deref()
+                .map(crate::music::load_query_hints)
+                .transpose()?;
             let to_svc: crate::music::Service = to.into();
             let summary = match to_svc {
                 crate::music::Service::Spotify => {
                     let api = build_spotify_client(paths)?;
                     let mut searcher = crate::music::SpotifySearcher::new(&api);
-                    crate::music::match_tracks(paths, to_svc, &mut searcher, limit, now).await?
+                    crate::music::match_tracks_with_hints(
+                        paths,
+                        to_svc,
+                        &mut searcher,
+                        limit,
+                        now,
+                        hints.as_ref(),
+                    )
+                    .await?
                 }
                 crate::music::Service::YtMusic => {
                     let cdp = CdpClient::attach(port)
@@ -2278,8 +2294,15 @@ async fn music_command(
                     };
                     let mut client = crate::browser::music::CdpYtMusicClient::new(cdp, options);
                     let mut searcher = crate::music::YtMusicSearcher::new(&mut client);
-                    let result =
-                        crate::music::match_tracks(paths, to_svc, &mut searcher, limit, now).await;
+                    let result = crate::music::match_tracks_with_hints(
+                        paths,
+                        to_svc,
+                        &mut searcher,
+                        limit,
+                        now,
+                        hints.as_ref(),
+                    )
+                    .await;
                     client.into_inner().close().await;
                     result?
                 }

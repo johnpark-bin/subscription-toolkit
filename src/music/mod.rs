@@ -44,7 +44,8 @@ pub use store::{
     prune_expired_music_data, save_music_snapshot, save_pairs, save_review,
 };
 pub use workflow::{
-    MatchSummary, PullSummary, ReviewApplyOutput, ReviewListOutput, SpotifySearcher, TrackSearcher,
-    YtMusicSearcher, collect_unique_supported_tracks, match_tracks, pull_spotify_from_api,
+    MatchSummary, PullSummary, QueryHint, QueryHintMap, ReviewApplyOutput, ReviewListOutput,
+    SpotifySearcher, TrackSearcher, YtMusicSearcher, collect_unique_supported_tracks,
+    load_query_hints, match_tracks, match_tracks_with_hints, pull_spotify_from_api,
     pull_spotify_from_export, pull_ytmusic_from_browser, review_apply, review_list,
 };
