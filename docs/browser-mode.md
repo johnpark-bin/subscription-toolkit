@@ -164,6 +164,19 @@ stk browser watch-later sync --port 9222 --prune --yes   # 대상 전용 항목 
 | `요청이 제한되었습니다(HTTP 429)` | 요청 과다 | `--delay-ms`·`--jitter-ms`를 늘리고 시간을 두고 재실행 |
 | `CDP 응답 시간 초과` | 페이지가 멈춤 | 탭을 새로고침하고 재실행 |
 
+## YouTube Music (`stk music`)
+
+음악 라이브러리 동기화(`stk music`)는 `music.youtube.com`의 내부 엔드포인트(`/youtubei/v1/search`, `/youtubei/v1/browse`)를 읽기·검색 전용으로 사용한다.
+
+```bash
+stk music pull --from ytmusic --port 9222 --delay-ms 1500 --jitter-ms 500 --json
+stk music match --to ytmusic --port 9222 --limit 20 --delay-ms 1500 --jitter-ms 500 --json
+```
+
+- `window.ytcfg`와 `SAPISIDHASH`(`origin: https://music.youtube.com`, `clientName: WEB_REMIX`) 방식을 쓴다. 지문 위장이나 탐지 회피는 넣지 않고 페이싱·429/5xx 재시도(최대 3회)만 적용한다.
+- YouTube Music 쓰기(`stk music push --to ytmusic`)는 브라우저가 아니라 OAuth YouTube Data API를 사용한다.
+- `YTMUSIC_SONGS_SEARCH_PARAMS`와 실제 응답 필드는 로그인된 Chrome 세션(`stk browser check --port 9222`)으로 재확인이 필요하다([스펙 13장](specs/music-sync.md#13-미결-사항)).
+
 ## 참고
 
 - [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/)

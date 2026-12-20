@@ -1,13 +1,12 @@
 # 음악 라이브러리 동기화 스펙 (Spotify ↔ YouTube Music)
 
-Spotify와 YouTube Music 사이에서 좋아요 곡과 플레이리스트를 양방향으로 복사하는 `stk music` 기능의 범위·동작 계약·수용 기준을 정한다. 이 문서는 이 대화 없이도 구현할 수 있도록 쓴 정본이며, 구현 순서와 진행 상태는 [작업 보드](music-sync-tasks.md)에서 관리한다.
+Spotify와 YouTube Music 사이에서 좋아요 곡과 플레이리스트를 양방향으로 복사하는 `stk music` 기능의 범위·동작 계약·수용 기준을 정한다. 이 문서는 이 대화 없이도 구현·운영할 수 있도록 쓴 정본이다.
 
 ## 0. 읽는 순서
 
 1. [AGENTS.md](../../AGENTS.md) — 저장소 공통 규칙(언어, 브랜치·병합, 커밋, 코드, 테스트, 보안). 이 스펙보다 우선한다.
 2. 이 문서 1~4장(목표, 범위, 확정/가정, 용어) → 5~9장(동작 계약) → 10~12장(영향 코드, 검증, 수용 기준).
-3. [작업 보드](music-sync-tasks.md) — 다음에 할 작업, 완료 조건, 상태 갱신·인계 방법.
-4. 작업할 때 필요한 것만: [docs/git-workflow.md](../git-workflow.md)(브랜치·병합), [docs/browser-mode.md](../browser-mode.md)(CDP 경계), [docs/usage.md](../usage.md)(기존 명령·종료 코드·파일 위치), [docs/youtube-migration-requirements.md](../youtube-migration-requirements.md)(쿼터·오류 매핑·멱등성), [docs/services/README.md](../services/README.md)(서비스 문서 체크리스트).
+3. 작업할 때 필요한 것만: [docs/git-workflow.md](../git-workflow.md)(브랜치·병합), [docs/browser-mode.md](../browser-mode.md)(CDP 경계), [docs/usage.md](../usage.md)(기존 명령·종료 코드·파일 위치), [docs/youtube-migration-requirements.md](../youtube-migration-requirements.md)(쿼터·오류 매핑·멱등성), [docs/services/README.md](../services/README.md)(서비스 문서 체크리스트).
 
 ## 1. 목표
 
@@ -288,7 +287,7 @@ data/journal.jsonl, data/quota.json  기존 파일 공유
 | `Cargo.toml` | 새 의존성 후보: 유니코드 정규화(`unicode-normalization`), 문자열 유사도(`strsim`). AGENTS.md 3장 조건을 확인하고 커밋 본문에 이유를 적는다. 유사도는 직접 구현이 짧으면 의존성을 넣지 않는다 | `Cargo.lock` 동기화, `--locked` 빌드 |
 | 문서 | `docs/usage.md`, `docs/setup.md`, `docs/browser-mode.md`, `docs/services/README.md`, 신규 `docs/services/spotify.md`, `README.md`(주요 명령·구조·문서 표), `AGENTS.md`(2·8장 표현이 구현과 어긋나면) | 상대 링크 유효성 |
 
-의존 관계: 매칭 순수 로직 → (Spotify 인증 → Spotify 클라이언트), (브라우저 YouTube Music 읽기·검색) → `pull`/`match`/`review` → `plan`/`push` → 상태·정리 → 문서·버전. 작업 단위와 순서는 [작업 보드](music-sync-tasks.md)에 있다.
+의존 관계: 매칭 순수 로직 → (Spotify 인증 → Spotify 클라이언트), (브라우저 YouTube Music 읽기·검색) → `pull`/`match`/`review` → `plan`/`push` → 상태·정리 → 문서·버전.
 
 ## 11. 회귀 검증
 
@@ -321,8 +320,8 @@ data/journal.jsonl, data/quota.json  기존 파일 공유
 
 | # | 쟁점 | 현재 처리 | 결정 주체 |
 | --- | --- | --- | --- |
-| O1 | 실세션·실제 파일 확인(Spotify 앱 등록/응답 필드 `item` vs `track`, 실제 내보내기 JSON, `music.youtube.com` 검색 `params` 및 응답 구조) | T0에서 문서 기반 확인 완료. 실세션·실파일 확인은 T5·T11로 이관 | 실행 세션(실계정 제공 시) |
-| O2 | A3가 실제 계정에서도 참인지(문서상 참) | T11 실제 계정 소량 쓰기 전 확인. 거짓이면 중단하고 사용자 확인 | 사용자 |
+| O1 | 실세션·실제 파일 확인(Spotify 앱 등록/응답 필드 `item` vs `track`, 실제 내보내기 JSON, `music.youtube.com` 검색 `params` 및 응답 구조) | T0 문서 조사 및 코드 구현(호환 파서 포함) 완료. 실세션(`stk browser check`)·실파일 확인은 환경 미제공으로 미실행 | 실행 세션/사용자(실계정 제공 시) |
+| O2 | A3가 실제 계정에서도 참인지(문서상 참) | 실제 계정 소량 쓰기 전 사용자 확인 필요 | 사용자 |
 | O3 | 자동 확정 임계값(0.85/0.05/0.50)의 적정성 | 골든 픽스처와 실제 라이브러리 소량 실행으로 보정 | 실행 세션 |
 | O4 | 팔로우한 타인 플레이리스트를 기본 포함할지(A5) | 기본 포함, `--playlist`로 선택 | 사용자(이견 있으면) |
 | O5 | 확정 쌍의 장기 보관이 YouTube·Spotify 정책에 맞는지(A7) | ID와 판정 정보만 보관 | T0 확인 후 실행 세션 |
