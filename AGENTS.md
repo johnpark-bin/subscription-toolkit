@@ -80,7 +80,7 @@
 
 ## 7. 버전과 배포
 
-- 개발 버전의 정본은 `Cargo.toml`의 `version`이다. 바꾸면 `Cargo.lock`의 `subscription-toolkit` 항목도 함께 갱신한다(`cargo build`로 동기화). `stk --version`과 `scripts/build.sh` 출력은 이 값을 따른다.
+- 개발 버전의 정본은 `Cargo.toml`의 `version`이다. 바꾸면 `Cargo.lock`의 `subscription-toolkit` 항목도 함께 갱신한다(`cargo build`로 동기화). `stk --version`과 `./build.sh build` 출력은 이 값을 따른다.
 - 작업 완료 시 마지막 개발 버전 변경 이후의 누적 차이를 확인한다. 새 기능, 주요 동작 개선, 여러 작은 변경이 모여 하나의 기능 단위를 완성했으면 별도 요청 없이 같은 작업에서 마이너 버전을 한 번 올린다. 문구·서식 수정이나 경과 시간만으로는 올리지 않는다.
 - 고객 배포(태그·게시·배포)는 개발 버전 갱신과 별개이며 사용자가 요청한 경우에만 한다. 고객용 버전은 직전 고객 배포판 이후 전체 변경과 CLI·설정·저장 데이터(`STK_HOME`의 토큰·journal·스냅샷)의 호환성으로 정한다.
 - 고객 배포 전에는 지원 출발 버전과 업그레이드 경로를 명시하고, 중간 개발판을 거치지 않은 기존 데이터·설정으로 배포 후보까지의 이행을 검증한다. 순차 변환이 필요하면 적용 순서와 필수 중간 단계를, 호환성이 깨지면 고객 조치와 실패 시 복구 절차를 배포 계획에 적는다. 아직 고객 배포 이력이 없으므로 첫 배포 때 이 절차를 `docs/`의 배포 문서로 옮긴다.
@@ -99,16 +99,15 @@
 
 ## 9. 테스트와 회귀 보호
 
-검사 명령(이 저장소에서 실제 실행해 통과를 확인했고, CI `.github/workflows/ci.yml`도 앞의 세 개를 실행한다):
+검사 진입점은 루트 `./build.sh test`(Windows `.\build.ps1 test`)다. CI `.github/workflows/ci.yml`도 같은 명령을 호스트별로 실행한다. 옵션은 `./build.sh test --help`를 본다.
 
 ```bash
-cargo fmt --all -- --check
-cargo clippy --all-targets --all-features -- -D warnings
-cargo test --all-features
-
-scripts/build.sh --check          # 위 세 검사 후 release 빌드
-scripts/build.sh --check --install
+./build.sh test --platform <현재 호스트>   # fmt, clippy, 단위·통합·doc 테스트 전체
+./build.sh test --type lint                 # cargo fmt --check, cargo clippy -D warnings
+./build.sh test --type unit,integration,doc # cargo test --locked --all-features 를 유형별로
 ```
+
+- 빌드 진입점(`build.sh`·`build.ps1`)의 명령·옵션·기본값을 바꾸면 두 스크립트, `tests/build_entry.rs`, README 빌드 절을 함께 고친다.
 
 - 변경할 동작과 유지할 동작을 구분하고, 기존 테스트·실행 경로와 가능한 경우 변경 전 결과를 확인한다. 공유 코드로 영향받는 기존 기능도 검증한다.
 - 기능 변경에는 정상 흐름, 경계값, 실패 조건, 상태 전이를 검증하는 회귀 테스트를 추가한다. 버그 수정은 재현 테스트의 실패를 먼저 확인한 뒤 수정하고 통과를 확인한다.
@@ -117,7 +116,7 @@ scripts/build.sh --check --install
 - 시간/랜덤/환경에 의존하지 않는다. `STK_HOME`은 임시 디렉터리로 지정한다. 픽스처에는 개인정보를 넣지 않는다.
 - 통과시키려고 테스트 삭제·주석 처리, `#[ignore]`, 실행 대상·CI 제외, assertion 약화, 과도한 mock, 기대값 일괄 갱신을 하지 않는다. 실패는 제품 회귀·테스트 결함·환경 문제로 구분하고, 현재 구현에 기대값을 억지로 맞추지 않는다.
 - 테스트 변경은 요청된 동작 변경·기능 제거 또는 확인된 테스트 결함에 한정한다. 근거와 대체 검증을 남기고, 유지 대상은 동등 이상으로 검증한다. 검증 축소·불명확한 변경·flaky 격리는 사유·복구 조건·대체 검증을 제시해 사용자 확인을 받는다.
-- 완료 전 테스트와 `Cargo.toml`·`scripts/`·CI diff를 확인해 기존 검증이 실제로 수집·실행되는지 점검한다. 테스트 개수만으로 보존을 판단하지 않는다.
+- 완료 전 테스트와 `Cargo.toml`·`build.sh`·`build.ps1`·`scripts/`·CI diff를 확인해 기존 검증이 실제로 수집·실행되는지 점검한다. 테스트 개수만으로 보존을 판단하지 않는다.
 - 문서만 바꾼 작업도 링크 유효성(상대 경로 존재)을 확인하고, 코드에 영향이 있으면 위 검사를 실행한다.
 - 브라우저 경로를 바꾼 작업은 `stk browser check --port <포트>`로 실제 세션 확인을 함께 한다(로그인된 Chrome이 필요하며, 없으면 미실행 사유를 보고한다).
 - 실제 실행한 검사 명령과 결과, 기존/새 실패, 미실행·삭제·격리·대체 항목과 잔여 위험을 보고한다. 실패나 누락을 통과로 취급하지 않고, 필수 회귀 검증을 충족하지 못하면 병합·배포를 중단한다.
