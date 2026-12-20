@@ -35,7 +35,7 @@
 | T0 | 외부 사실 확인과 스펙 보정 | - | 완료 |
 | T1 | 곡 모델·정규화·점수·판정(순수 로직)과 골든 픽스처 | T0 | 완료 |
 | T2 | Spotify 인증(PKCE)과 토큰 저장 | T0 | 완료 |
-| T3 | Spotify 클라이언트(읽기·검색·쓰기)와 오류 매핑 | T2 | 대기 |
+| T3 | Spotify 클라이언트(읽기·검색·쓰기)와 오류 매핑 | T2 | 완료 |
 | T4 | Spotify 내보내기 파일 파서 | T1 | 완료 |
 | T5 | 브라우저 YouTube Music 읽기·검색 | T0, T1 | 대기 |
 | T6 | 저장소(스냅샷·쌍·검토)와 `pull`·`match`·`review` 명령 | T1, T3, T4, T5 | 대기 |
@@ -70,8 +70,8 @@
 
 - 할 일: `SpotifyApi` trait과 HTTP 구현(저장한 곡 조회/저장, 플레이리스트 목록·항목 조회, 플레이리스트 생성·항목 추가, 검색). 페이지네이션, `401`/`429`/`404`/`5xx` 처리(스펙 8장), 종료 코드 매핑.
 - 완료 조건: wiremock 계약 테스트가 요청 경로·쿼리·본문·인증 헤더와 페이지네이션, 오류별 재시도·건너뜀·중단을 검증한다. 테스트용 기본 주소·재시도 지연을 환경 변수로 바꿀 수 있고 `docs/usage.md`에 적혔다.
-- 검증 근거: (완료 시 기록)
-- 남은 쟁점: 엔드포인트 이름은 T0 결과를 따른다.
+- 검증 근거: `./build.sh test --platform macos --type lint` 통과, `tests/spotify_contract.rs` 7건 통과(`/me/tracks` 페이지네이션·unsupported 집계, `PUT /me/library` 40개 배치, `POST /me/playlists` 비공개 생성, `POST /playlists/{id}/items` 100개 배치, `GET /search` `limit=10` 제한, `404` 에디토리얼 플레이리스트 건너뜀·`item` 필드 호환, `401` 1회 갱신, `429` 종료 코드 5, `5xx` 종료 코드 1, `DELETE` 0건). 환경 변수 `STK_SPOTIFY_API_BASE`·`STK_SPOTIFY_RETRY_BASE_MS` 지원(`docs/usage.md` 기록은 T10).
+- 남은 쟁점: 실제 Spotify 앱 응답의 `item` vs `track` 필드와 비소유 플레이리스트 403/404 동작은 T11에서 확인한다.
 
 ### T4. Spotify 내보내기 파일 파서
 
