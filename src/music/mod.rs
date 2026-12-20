@@ -5,6 +5,8 @@
 pub mod decide;
 pub mod model;
 pub mod normalize;
+pub mod plan;
+pub mod push_ytmusic;
 pub mod score;
 pub mod store;
 pub mod workflow;
@@ -17,6 +19,12 @@ pub use model::{
     LibrarySnapshot, Playlist, Service, SkippedPlaylist, Track, TrackKey, TrackKeyError, TrackKind,
 };
 pub use normalize::{NormalizedTrack, VersionTag, normalize_track, search_queries};
+pub use plan::{
+    MusicPlan, MusicPlanSummary, MusicPushSummary, MusicQuotaEstimate, MusicSyncType,
+    MusicTypeCounts, PlannedPlaylist, TargetLibraryState, build_music_plan,
+    music_created_playlists, music_like_key, music_playlist_item_key, music_playlist_key,
+};
+pub use push_ytmusic::{YtMusicPushOptions, fetch_ytmusic_target_state, push_to_ytmusic};
 pub use score::{
     CandidateScore, ScoredCandidate, WEIGHT_ALBUM, WEIGHT_ARTIST, WEIGHT_DURATION, WEIGHT_TITLE,
     score_candidate, score_candidates,

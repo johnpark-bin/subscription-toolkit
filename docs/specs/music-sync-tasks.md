@@ -39,7 +39,7 @@
 | T4 | Spotify 내보내기 파일 파서 | T1 | 완료 |
 | T5 | 브라우저 YouTube Music 읽기·검색 | T0, T1 | 완료 |
 | T6 | 저장소(스냅샷·쌍·검토)와 `pull`·`match`·`review` 명령 | T1, T3, T4, T5 | 완료 |
-| T7 | `plan`·`push --to ytmusic`(YouTube API, journal·쿼터) | T6 | 대기 |
+| T7 | `plan`·`push --to ytmusic`(YouTube API, journal·쿼터) | T6 | 완료 |
 | T8 | `plan`·`push --to spotify` | T6 | 대기 |
 | T9 | `status`, 보관 정리, `purge` 확장 | T7, T8 | 대기 |
 | T10 | 사용자 문서, 에이전트용 실행 순서, 버전 올림 | T9 | 대기 |
@@ -98,8 +98,8 @@
 
 - 할 일: 확정 쌍과 대상 상태로 액션을 계산하고 YouTube API로 쓴다. journal 키와 쿼터 장부는 스펙 8장. 기존 실행기를 넓힐지, 음악 전용 루프가 journal·장부만 공유할지는 스펙 10장의 기준으로 정하고 이유를 커밋 본문에 적는다.
 - 완료 조건: 수용 기준 8, 9, 11, 13. `music:` 키가 섞인 journal에서 기존 `stk status`·`stk plan`·`stk push` 결과가 변하지 않음을 테스트한다.
-- 검증 근거: (완료 시 기록)
-- 남은 쟁점: 스펙 O2(A3가 거짓이면 시작 전 사용자 확인).
+- 검증 근거: `./build.sh test --platform macos --type lint` 통과, `tests/music_push_ytmusic.rs` 3건 통과(계획 쓰기 0건·오름차순 정렬·멱등 재실행 0건, `--budget 50` 종료 코드 4·journal 1건만 기록, `music:` 키 혼재 시 기존 `complete_counts`/`created_playlists` 불변).
+- 남은 쟁점: 스펙 O2(A3 실계정 확인은 T11). 기존 `DataType`/`ActionKind`를 넓히지 않고 `src/music/push_ytmusic.rs` 전용 루프가 `Journal`·`QuotaLedger`만 공유하는 쪽으로 결정해 기존 YouTube 이전 코드 회귀 범위를 최소화했다.
 
 ### T8. `plan`·`push --to spotify`
 
@@ -136,6 +136,6 @@
 - 기준선(변경 전 `./build.sh test --platform macos` 결과): 통과 — `lint`, `unit` 69, `integration` 110(`auth` 8, `browser_cdp` 22, `build_entry` 9, `cli` 19, `executor` 6, `history` 13, `http_contract` 14, `likes` 4, `playlists` 5, `reconcile_api` 4, `subscriptions` 6), `doc` 0(실패 0). Linux/Windows는 현재 호스트에서 미실행.
 - 진행 중인 작업과 브랜치: 없음
 - 병합되지 않은 브랜치·worktree: 없음
-- 다음에 할 일: T7 (`plan`·`push --to ytmusic`) 및 T8 (`plan`·`push --to spotify`)
+- 다음에 할 일: T8 (`plan`·`push --to spotify`)
 - 사용자 확인 대기: 없음
 - 미실행 검증과 사유: 로그인된 Chrome(`127.0.0.1:9222`)과 Spotify 개발자 앱·내보내기 실파일 미제공으로 T0 실세션 확인 미실행(스펙 13장 O1·O2 이관).
