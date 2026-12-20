@@ -44,6 +44,10 @@ pub fn watch_later_read_js(continuation: Option<&str>) -> String {
     'x-youtube-client-name': String((context.client || {}).clientName || 1),
     'x-youtube-client-version': String((context.client || {}).clientVersion || ''),
   };
+  const sessionIndex = cfg.get('SESSION_INDEX');
+  if (sessionIndex !== undefined && sessionIndex !== null) {
+    headers['x-goog-authuser'] = String(sessionIndex);
+  }
   if (sapisid) headers.authorization = 'SAPISIDHASH ' + ts + '_' + await sha1(ts + ' ' + sapisid + ' ' + origin);
   const body = { context: context, browseId: "#,
     );
@@ -166,6 +170,10 @@ pub fn request_js(endpoint: &str, body: &Value) -> String {
     'x-youtube-client-name': String(client.clientName || 1),
     'x-youtube-client-version': String(client.clientVersion || ''),
   };
+  const sessionIndex = cfg.get('SESSION_INDEX');
+  if (sessionIndex !== undefined && sessionIndex !== null) {
+    headers['x-goog-authuser'] = String(sessionIndex);
+  }
   if (sapisid) {
     const ts = Math.floor(Date.now() / 1000);
     headers.authorization = 'SAPISIDHASH ' + ts + '_' + await sha1(ts + ' ' + sapisid + ' ' + origin);
@@ -260,6 +268,10 @@ fn browse_reader_js(browse_id: &str, continuation: Option<&str>, extract: &str) 
     'x-youtube-client-name': String((context.client || {}).clientName || 1),
     'x-youtube-client-version': String((context.client || {}).clientVersion || ''),
   };
+  const sessionIndex = cfg.get('SESSION_INDEX');
+  if (sessionIndex !== undefined && sessionIndex !== null) {
+    headers['x-goog-authuser'] = String(sessionIndex);
+  }
   if (sapisid) headers.authorization = 'SAPISIDHASH ' + ts + '_' + await sha1(ts + ' ' + sapisid + ' ' + origin);
   const body = { context: context, browseId: "#,
     );

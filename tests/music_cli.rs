@@ -177,6 +177,7 @@ async fn music_match_twice_makes_zero_requests_on_second_run() {
             isrc: None,
             kind: TrackKind::Song,
             added_at: None,
+            play_count: None,
         }],
         playlists: vec![],
         unsupported_count: 0,

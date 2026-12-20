@@ -1992,6 +1992,9 @@ pub enum MusicCommand {
         /// YouTube Music 검색용 브라우저 디버깅 포트.
         #[arg(long, default_value_t = 9222)]
         port: u16,
+        /// 외부에서 생성한 검색어·별칭 힌트 JSON 파일.
+        #[arg(long)]
+        query_hints: Option<PathBuf>,
         /// 이번 실행에서 검색할 최대 곡 수.
         #[arg(long)]
         limit: Option<usize>,
@@ -2034,6 +2037,9 @@ pub enum MusicCommand {
         /// YouTube 대상 계정(`source` 또는 `target`).
         #[arg(long, value_enum, default_value = "target")]
         account: Account,
+        /// YouTube Music 대상 읽기 백엔드(`browser`는 저장된 YouTube Music 스냅샷 사용).
+        #[arg(long, value_enum, default_value = "api")]
+        via: MusicBackendArg,
         /// 요약을 JSON으로 출력합니다.
         #[arg(long)]
         json: bool,
@@ -2064,6 +2070,18 @@ pub enum MusicCommand {
         /// YouTube 대상 계정(`source` 또는 `target`).
         #[arg(long, value_enum, default_value = "target")]
         account: Account,
+        /// YouTube Music 대상 백엔드(`browser`는 CDP 세션으로 쓰고 쿼터를 쓰지 않음).
+        #[arg(long, value_enum, default_value = "api")]
+        via: MusicBackendArg,
+        /// YouTube Music 쓰기용 브라우저 디버깅 포트(`--via browser`).
+        #[arg(long, default_value_t = 9222)]
+        port: u16,
+        /// 쓰기 요청 사이 기본 지연(ms, `--via browser`).
+        #[arg(long, default_value_t = 3_000)]
+        delay_ms: u64,
+        /// 쓰기 요청 지연 지터 상한(ms, `--via browser`).
+        #[arg(long, default_value_t = 1_500)]
+        jitter_ms: u64,
         /// 쓰기 없이 예상 결과만 출력합니다.
         #[arg(long)]
         dry_run: bool,
@@ -2099,6 +2117,15 @@ impl From<MusicSyncTypeArg> for crate::music::MusicSyncType {
             MusicSyncTypeArg::Playlists => Self::Playlists,
         }
     }
+}
+
+/// YouTube Music 대상 백엔드 선택 인자.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum MusicBackendArg {
+    /// YouTube Data API(OAuth, 쿼터 사용).
+    Api,
+    /// 브라우저 세션(CDP, 쿼터 미사용).
+    Browser,
 }
 
 /// Spotify 인증 하위 명령.
@@ -2230,18 +2257,31 @@ async fn music_command(
         MusicCommand::Match {
             to,
             port,
+            query_hints,
             limit,
             delay_ms,
             jitter_ms,
             json,
         } => {
             let _lock = DataLock::acquire(paths)?;
+            let hints = query_hints
+                .as_deref()
+                .map(crate::music::load_query_hints)
+                .transpose()?;
             let to_svc: crate::music::Service = to.into();
             let summary = match to_svc {
                 crate::music::Service::Spotify => {
                     let api = build_spotify_client(paths)?;
                     let mut searcher = crate::music::SpotifySearcher::new(&api);
-                    crate::music::match_tracks(paths, to_svc, &mut searcher, limit, now).await?
+                    crate::music::match_tracks_with_hints(
+                        paths,
+                        to_svc,
+                        &mut searcher,
+                        limit,
+                        now,
+                        hints.as_ref(),
+                    )
+                    .await?
                 }
                 crate::music::Service::YtMusic => {
                     let cdp = CdpClient::attach(port)
@@ -2254,8 +2294,15 @@ async fn music_command(
                     };
                     let mut client = crate::browser::music::CdpYtMusicClient::new(cdp, options);
                     let mut searcher = crate::music::YtMusicSearcher::new(&mut client);
-                    let result =
-                        crate::music::match_tracks(paths, to_svc, &mut searcher, limit, now).await;
+                    let result = crate::music::match_tracks_with_hints(
+                        paths,
+                        to_svc,
+                        &mut searcher,
+                        limit,
+                        now,
+                        hints.as_ref(),
+                    )
+                    .await;
                     client.into_inner().close().await;
                     result?
                 }
@@ -2266,9 +2313,10 @@ async fn music_command(
                 println!("{text}");
             } else {
                 println!(
-                    "매칭 완료(→ {}): 검색 {}, 자동 확정 {}, 검토 {}, 매칭 없음 {}, 기존 쌍 {}, 남음 {}",
+                    "매칭 완료(→ {}): 검색 {}, 로컬 일치 {}, 자동 확정 {}, 검토 {}, 매칭 없음 {}, 기존 쌍 {}, 남음 {}",
                     summary.to,
                     summary.searched,
+                    summary.local_matched,
                     summary.auto_matched,
                     summary.review,
                     summary.unmatched,
@@ -2343,9 +2391,15 @@ async fn music_command(
             types,
             playlist,
             account,
+            via,
             json,
         } => {
             let to_svc: crate::music::Service = to.into();
+            if via == MusicBackendArg::Browser && to_svc != crate::music::Service::YtMusic {
+                return Err(AppError::Usage(
+                    "--via browser는 --to ytmusic에서만 지원합니다.".to_string(),
+                ));
+            }
             let source_svc = to_svc.opposite();
             let Some(source) = crate::music::load_music_snapshot(paths, source_svc, now)? else {
                 return Err(AppError::Config(format!(
@@ -2358,8 +2412,23 @@ async fn music_command(
             let sync_types: Vec<_> = types.into_iter().map(Into::into).collect();
             let target_state = match to_svc {
                 crate::music::Service::YtMusic => {
-                    let api = build_api(paths, account)?;
-                    crate::music::fetch_ytmusic_target_state(api.as_ref()).await?
+                    if via == MusicBackendArg::Browser {
+                        let Some(snapshot) = crate::music::load_music_snapshot(
+                            paths,
+                            crate::music::Service::YtMusic,
+                            now,
+                        )?
+                        else {
+                            return Err(AppError::Config(
+                                "YouTube Music 스냅샷이 없습니다. 먼저 `stk music pull --from ytmusic --port 9222`를 실행하세요."
+                                    .to_string(),
+                            ));
+                        };
+                        crate::music::target_state_from_snapshot(&snapshot)
+                    } else {
+                        let api = build_api(paths, account)?;
+                        crate::music::fetch_ytmusic_target_state(api.as_ref()).await?
+                    }
                 }
                 crate::music::Service::Spotify => {
                     let api = build_spotify_client(paths)?;
@@ -2379,7 +2448,10 @@ async fn music_command(
             let daily_budget = QuotaLedger::peek(paths, now)
                 .map(|s| s.limit)
                 .unwrap_or(DEFAULT_BUDGET);
-            let summary = plan.summary(to_svc, write_cost, daily_budget);
+            let mut summary = plan.summary(to_svc, write_cost, daily_budget);
+            if via == MusicBackendArg::Browser {
+                summary.quota = None;
+            }
             if json {
                 let text = serde_json::to_string_pretty(&summary)
                     .map_err(|err| AppError::json("plan 요약 직렬화 실패", err))?;
@@ -2413,12 +2485,21 @@ async fn music_command(
             limit,
             budget,
             account,
+            via,
+            port,
+            delay_ms,
+            jitter_ms,
             dry_run,
             yes,
             json,
         } => {
             let _lock = DataLock::acquire(paths)?;
             let to_svc: crate::music::Service = to.into();
+            if via == MusicBackendArg::Browser && to_svc != crate::music::Service::YtMusic {
+                return Err(AppError::Usage(
+                    "--via browser는 --to ytmusic에서만 지원합니다.".to_string(),
+                ));
+            }
             let source_svc = to_svc.opposite();
             let Some(source) = crate::music::load_music_snapshot(paths, source_svc, now)? else {
                 return Err(AppError::Config(format!(
@@ -2431,41 +2512,116 @@ async fn music_command(
             let sync_types: Vec<_> = types.into_iter().map(Into::into).collect();
             let summary = match to_svc {
                 crate::music::Service::YtMusic => {
-                    let api = build_api(paths, account)?;
-                    let target_state =
-                        crate::music::fetch_ytmusic_target_state(api.as_ref()).await?;
-                    let plan = crate::music::build_music_plan(
-                        &source,
-                        to_svc,
-                        &target_state,
-                        &pairs,
-                        &review,
-                        &journal,
-                        &sync_types,
-                        &playlist,
-                    );
-                    if !dry_run && plan.total_writes() > 0 {
-                        let prompt = format!(
-                            "YouTube Music에 좋아요 {}곡, 플레이리스트 {}개, 항목 {}곡을 추가합니다.",
-                            plan.likes_to_add.len(),
-                            plan.playlists_to_create(),
-                            plan.items_to_add()
+                    if via == MusicBackendArg::Browser {
+                        let Some(snapshot) = crate::music::load_music_snapshot(
+                            paths,
+                            crate::music::Service::YtMusic,
+                            now,
+                        )?
+                        else {
+                            return Err(AppError::Config(
+                                "YouTube Music 스냅샷이 없습니다. 먼저 `stk music pull --from ytmusic --port 9222`를 실행하세요."
+                                    .to_string(),
+                            ));
+                        };
+                        let target_state = crate::music::target_state_from_snapshot(&snapshot);
+                        let plan = crate::music::build_music_plan(
+                            &source,
+                            to_svc,
+                            &target_state,
+                            &pairs,
+                            &review,
+                            &journal,
+                            &sync_types,
+                            &playlist,
                         );
-                        if !confirm(&prompt, yes)? {
-                            eprintln!("취소했습니다.");
-                            return Ok(0);
+                        if !dry_run && plan.total_writes() > 0 {
+                            let prompt = format!(
+                                "YouTube Music에 브라우저 세션으로 좋아요 {}곡, 플레이리스트 {}개, 항목 {}곡을 추가합니다.",
+                                plan.likes_to_add.len(),
+                                plan.playlists_to_create(),
+                                plan.items_to_add()
+                            );
+                            if !confirm(&prompt, yes)? {
+                                eprintln!("취소했습니다.");
+                                return Ok(0);
+                            }
                         }
+                        let options = crate::music::YtMusicBrowserPushOptions { limit, dry_run };
+                        if dry_run {
+                            crate::music::push_to_ytmusic_browser(paths, None, &plan, &options, now)
+                                .await?
+                        } else {
+                            let mut cdp = CdpClient::attach(port)
+                                .await
+                                .map_err(|err| AppError::Config(err.to_string()))?;
+                            match FileTokenStore::new(paths.clone()).load(account)? {
+                                Some(token) if !token.channel_id.is_empty() => {
+                                    crate::browser::verify_account(&mut cdp, &token.channel_id)
+                                        .await?;
+                                }
+                                _ => {
+                                    eprintln!(
+                                        "경고: YouTube 토큰이 없어 브라우저 세션의 채널을 대조하지 않습니다."
+                                    );
+                                }
+                            }
+                            let write_options = crate::browser::YtMusicWriteOptions {
+                                delay_ms,
+                                jitter_ms,
+                                ..Default::default()
+                            };
+                            let mut writer =
+                                crate::browser::CdpYtMusicWriter::new(cdp, write_options);
+                            let result = crate::music::push_to_ytmusic_browser(
+                                paths,
+                                Some(&mut writer),
+                                &plan,
+                                &options,
+                                now,
+                            )
+                            .await;
+                            writer.close().await;
+                            result?
+                        }
+                    } else {
+                        let api = build_api(paths, account)?;
+                        let target_state =
+                            crate::music::fetch_ytmusic_target_state(api.as_ref()).await?;
+                        let plan = crate::music::build_music_plan(
+                            &source,
+                            to_svc,
+                            &target_state,
+                            &pairs,
+                            &review,
+                            &journal,
+                            &sync_types,
+                            &playlist,
+                        );
+                        if !dry_run && plan.total_writes() > 0 {
+                            let prompt = format!(
+                                "YouTube Music에 좋아요 {}곡, 플레이리스트 {}개, 항목 {}곡을 추가합니다.",
+                                plan.likes_to_add.len(),
+                                plan.playlists_to_create(),
+                                plan.items_to_add()
+                            );
+                            if !confirm(&prompt, yes)? {
+                                eprintln!("취소했습니다.");
+                                return Ok(0);
+                            }
+                        }
+                        let effective_budget = budget
+                            .or_else(|| QuotaLedger::peek(paths, now).map(|s| s.limit))
+                            .unwrap_or(DEFAULT_BUDGET);
+                        let options = crate::music::YtMusicPushOptions {
+                            limit,
+                            budget: effective_budget,
+                            write_cost,
+                            dry_run,
+                        };
+                        crate::music::push_to_ytmusic(paths, api.as_ref(), &plan, &options, now)
+                            .await?
                     }
-                    let effective_budget = budget
-                        .or_else(|| QuotaLedger::peek(paths, now).map(|s| s.limit))
-                        .unwrap_or(DEFAULT_BUDGET);
-                    let options = crate::music::YtMusicPushOptions {
-                        limit,
-                        budget: effective_budget,
-                        write_cost,
-                        dry_run,
-                    };
-                    crate::music::push_to_ytmusic(paths, api.as_ref(), &plan, &options, now).await?
                 }
                 crate::music::Service::Spotify => {
                     let api = build_spotify_client(paths)?;

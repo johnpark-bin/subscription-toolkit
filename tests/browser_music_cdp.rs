@@ -17,7 +17,9 @@ use subscription_toolkit::browser::{
     YTMUSIC_SONGS_SEARCH_PARAMS, YtMusicReadOptions, YtMusicReader, read_ytmusic_library,
     read_ytmusic_liked, search_ytmusic,
 };
+use subscription_toolkit::browser::{CdpYtMusicWriter, YtMusicWriteOptions};
 use subscription_toolkit::music::model::{Service, TrackKind};
+use subscription_toolkit::music::push_ytmusic_browser::{BrowserWriteError, YtMusicBrowserWriter};
 
 fn now() -> chrono::DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 12, 20, 12, 0, 0)
@@ -234,6 +236,198 @@ async fn search_ytmusic_distinguishes_song_and_video() {
 }
 
 #[tokio::test]
+async fn search_ytmusic_reads_top_result_card_shelf() {
+    let body = json!({
+        "contents": {
+            "musicCardShelfRenderer": {
+                "title": {
+                    "runs": [{
+                        "text": "봄날",
+                        "navigationEndpoint": {
+                            "watchEndpoint": {
+                                "videoId": "ZO1xdXOXarc",
+                                "watchEndpointMusicSupportedConfigs": {
+                                    "watchEndpointMusicConfig": {
+                                        "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"
+                                    }
+                                }
+                            }
+                        }
+                    }]
+                },
+                "subtitle": {
+                    "runs": [
+                        { "text": "노래" },
+                        { "text": " • " },
+                        { "text": "BTS (방탄소년단)" },
+                        { "text": " • " },
+                        { "text": "4:35" }
+                    ]
+                },
+                "onTap": { "watchEndpoint": { "videoId": "ZO1xdXOXarc" } }
+            }
+        }
+    });
+    let fake = start_fake(vec![page_ok(body)]).await;
+    let mut cdp = CdpClient::connect(&fake.url).await.expect("CDP 연결 실패");
+
+    let tracks = search_ytmusic(&mut cdp, "BTS Spring Day", &fast_options())
+        .await
+        .expect("검색 실패");
+
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].key.to_string(), "ytmusic:ZO1xdXOXarc");
+    assert_eq!(tracks[0].title, "봄날");
+    assert_eq!(tracks[0].artists, vec!["BTS (방탄소년단)"]);
+    assert_eq!(tracks[0].duration_ms, Some(275_000));
+    assert_eq!(tracks[0].kind, TrackKind::Song);
+}
+
+#[test]
+fn album_card_extraction_selection_and_browse_fallback_work() {
+    use subscription_toolkit::browser::music::{
+        parse_album_cards, parse_album_tracks_response, select_matching_album_cards,
+    };
+
+    let search_json = json!({
+        "__stk_dual_search": {
+            "unfiltered": {
+                "contents": {
+                    "musicCardShelfRenderer": {
+                        "title": { "runs": [{ "text": "Praise You" }] },
+                        "subtitle": { "runs": [{ "text": "EP • Fatboy Slim • 2023년" }] },
+                        "onTap": { "browseEndpoint": { "browseId": "MPREb_PRAISE" } }
+                    }
+                }
+            },
+            "songs": {
+                "contents": {
+                    "musicShelfRenderer": {
+                        "contents": [
+                            {
+                                "musicResponsiveListItemRenderer": {
+                                    "navigationEndpoint": { "browseEndpoint": { "browseId": "MPREb_PRAISE" } },
+                                    "flexColumns": [
+                                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Praise You" }] } } },
+                                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "EP • Fatboy Slim • 2023년" }] } } }
+                                    ]
+                                }
+                            },
+                            {
+                                "musicResponsiveListItemRenderer": {
+                                    "navigationEndpoint": { "browseEndpoint": { "browseId": "MPREb_KARAOKE" } },
+                                    "flexColumns": [
+                                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Praise You (Karaoke Version)" }] } } },
+                                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "싱글 • Ameritz Karaoke • 2020년" }] } } }
+                                    ]
+                                }
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+    });
+
+    let cards = parse_album_cards(&search_json);
+    assert_eq!(cards.len(), 2, "중복 앨범 browseId는 하나로 합쳐져야 한다");
+
+    let source = subscription_toolkit::music::Track {
+        key: subscription_toolkit::music::TrackKey::spotify("spPraise").expect("키"),
+        title: "Praise You - Radio Edit".into(),
+        artists: vec!["Fatboy Slim".into()],
+        album: Some("Praise You EP".into()),
+        duration_ms: Some(228_000),
+        isrc: None,
+        kind: TrackKind::Song,
+        added_at: None,
+        play_count: None,
+    };
+    let selected = select_matching_album_cards(&source, &cards, 2);
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].browse_id, "MPREb_PRAISE");
+
+    let browse_json = json!({
+        "header": {
+            "musicResponsiveHeaderRenderer": {
+                "straplineTextOne": { "runs": [{ "text": "Fatboy Slim" }] }
+            }
+        },
+        "contents": {
+            "musicShelfRenderer": {
+                "contents": [
+                    {
+                        "musicResponsiveListItemRenderer": {
+                            "playlistItemData": { "videoId": "CbL3BymHF68" },
+                            "flexColumns": [
+                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Praise You (Radio Edit)" }] } } }
+                            ],
+                            "fixedColumns": [
+                                { "musicResponsiveListItemFixedColumnRenderer": { "text": { "runs": [{ "text": "3:48" }] } } }
+                            ]
+                        }
+                    }
+                ]
+            }
+        }
+    });
+    let tracks = parse_album_tracks_response(&browse_json, "Praise You", &[]);
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].key.id(), "CbL3BymHF68");
+    assert_eq!(tracks[0].artists, vec!["Fatboy Slim"]);
+    assert_eq!(tracks[0].album.as_deref(), Some("Praise You"));
+    assert_eq!(tracks[0].duration_ms, Some(228_000));
+    assert_eq!(tracks[0].kind, TrackKind::Song);
+}
+
+#[test]
+fn greyed_out_unplayable_tracks_are_skipped_in_album_and_search_parsing() {
+    use subscription_toolkit::browser::music::{
+        parse_album_tracks_response, parse_search_response,
+    };
+
+    let album_json = json!({
+        "contents": {
+            "musicShelfRenderer": {
+                "contents": [
+                    {
+                        "musicResponsiveListItemRenderer": {
+                            "playlistItemData": { "videoId": "OK_TRACK" },
+                            "flexColumns": [
+                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Playable Song" }] } } }
+                            ],
+                            "fixedColumns": [
+                                { "musicResponsiveListItemFixedColumnRenderer": { "text": { "runs": [{ "text": "3:30" }] } } }
+                            ]
+                        }
+                    },
+                    {
+                        "musicResponsiveListItemRenderer": {
+                            "playlistItemData": { "videoId": "GREY_TRACK" },
+                            "musicItemRendererDisplayPolicy": "MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT",
+                            "flexColumns": [
+                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Unavailable Song" }] } } }
+                            ],
+                            "fixedColumns": [
+                                { "musicResponsiveListItemFixedColumnRenderer": { "text": { "runs": [{ "text": "4:12" }] } } }
+                            ]
+                        }
+                    }
+                ]
+            }
+        }
+    });
+
+    let album_tracks = parse_album_tracks_response(&album_json, "Album X", &["Artist X".into()]);
+    assert_eq!(album_tracks.len(), 1);
+    assert_eq!(album_tracks[0].key.id(), "OK_TRACK");
+
+    let search_tracks = parse_search_response(&album_json);
+    assert_eq!(search_tracks.len(), 1);
+    assert_eq!(search_tracks[0].key.id(), "OK_TRACK");
+}
+
+#[tokio::test]
 async fn read_ytmusic_liked_merges_pages_and_stops_on_repeated_token() {
     let page1 = json!({
         "contents": {
@@ -444,4 +638,98 @@ async fn retry_exhaustion_returns_exit_code_5() {
         .expect_err("재시도 소진은 부분 실패여야 한다");
     assert_eq!(err.exit_code(), 5);
     assert_eq!(fake.expressions.lock().expect("잠금").len(), 4);
+}
+
+fn fast_write_options() -> YtMusicWriteOptions {
+    YtMusicWriteOptions {
+        delay_ms: 0,
+        jitter_ms: 0,
+        seed: 1,
+        retry_base_ms: 1,
+    }
+}
+
+async fn writer_for(fake: &FakeCdp) -> CdpYtMusicWriter {
+    let cdp = CdpClient::connect(&fake.url).await.expect("CDP 연결");
+    CdpYtMusicWriter::new(cdp, fast_write_options())
+}
+
+#[tokio::test]
+async fn browser_writer_likes_creates_playlist_and_adds_item_with_authuser_header() {
+    let fake = start_fake(vec![
+        page_ok(json!({})),
+        page_ok(json!({"playlistId": "PL_NEW_1"})),
+        page_ok(json!({})),
+    ])
+    .await;
+    let mut writer = writer_for(&fake).await;
+
+    writer.like("vid1").await.expect("좋아요");
+    let created = writer
+        .create_playlist("Mix", "")
+        .await
+        .expect("플레이리스트");
+    assert_eq!(created, "PL_NEW_1");
+    writer
+        .add_playlist_item(&created, "vid1")
+        .await
+        .expect("항목 추가");
+    writer.close().await;
+
+    let expressions = fake.expressions.lock().expect("잠금").clone();
+    assert_eq!(expressions.len(), 3);
+    assert!(expressions[0].contains("/youtubei/v1/like/like"));
+    assert!(expressions[0].contains("vid1"));
+    assert!(expressions[1].contains("/youtubei/v1/playlist/create"));
+    assert!(expressions[1].contains("Mix"));
+    assert!(expressions[2].contains("/youtubei/v1/browse/edit_playlist"));
+    assert!(expressions[2].contains("PL_NEW_1"));
+    assert!(expressions[2].contains("ACTION_ADD_VIDEO"));
+    for expression in &expressions {
+        assert!(
+            expression.contains("x-goog-authuser") && expression.contains("SESSION_INDEX"),
+            "여러 계정 프로필에서도 현재 세션 계정으로 요청해야 한다"
+        );
+    }
+}
+
+#[tokio::test]
+async fn browser_writer_retries_rate_limit_then_succeeds() {
+    let fake = start_fake(vec![
+        json!({"ok": false, "status": 429, "body": "rate limit"}),
+        page_ok(json!({})),
+    ])
+    .await;
+    let mut writer = writer_for(&fake).await;
+    writer.like("vid1").await.expect("재시도 후 성공");
+    writer.close().await;
+    assert_eq!(fake.expressions.lock().expect("잠금").len(), 2);
+}
+
+#[tokio::test]
+async fn browser_writer_classifies_auth_and_playlist_full_errors() {
+    let fake = start_fake(vec![
+        json!({"ok": false, "status": 401, "body": "로그인이 필요"}),
+        page_ok(json!({})),
+    ])
+    .await;
+    let mut writer = writer_for(&fake).await;
+    let error = writer.like("vid1").await.expect_err("인증 오류");
+    assert!(matches!(error, BrowserWriteError::Auth(_)));
+
+    // 항목 추가: 최대 크기 오류는 PlaylistFull로 분류한다.
+    let fake2 = start_fake(vec![json!({
+        "ok": false,
+        "status": 400,
+        "body": "{\"error\":{\"status\":\"FAILED_PRECONDITION\",\"message\":\"Maximum playlist size exceeded\"}}"
+    })])
+    .await;
+    let mut writer2 = writer_for(&fake2).await;
+    let error = writer2
+        .add_playlist_item("PL1", "vid1")
+        .await
+        .expect_err("상한 오류");
+    assert!(matches!(error, BrowserWriteError::PlaylistFull(_)));
+    writer.close().await;
+    writer2.close().await;
 }

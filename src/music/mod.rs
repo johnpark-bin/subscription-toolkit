@@ -8,6 +8,7 @@ pub mod normalize;
 pub mod plan;
 pub mod push_spotify;
 pub mod push_ytmusic;
+pub mod push_ytmusic_browser;
 pub mod score;
 pub mod status;
 pub mod store;
@@ -28,6 +29,10 @@ pub use plan::{
 };
 pub use push_spotify::{SpotifyPushOptions, fetch_spotify_target_state, push_to_spotify};
 pub use push_ytmusic::{YtMusicPushOptions, fetch_ytmusic_target_state, push_to_ytmusic};
+pub use push_ytmusic_browser::{
+    BrowserWriteError, YtMusicBrowserPushOptions, YtMusicBrowserWriter, push_to_ytmusic_browser,
+    target_state_from_snapshot,
+};
 pub use score::{
     CandidateScore, ScoredCandidate, WEIGHT_ALBUM, WEIGHT_ARTIST, WEIGHT_DURATION, WEIGHT_TITLE,
     score_candidate, score_candidates,
@@ -39,7 +44,8 @@ pub use store::{
     prune_expired_music_data, save_music_snapshot, save_pairs, save_review,
 };
 pub use workflow::{
-    MatchSummary, PullSummary, ReviewApplyOutput, ReviewListOutput, SpotifySearcher, TrackSearcher,
-    YtMusicSearcher, collect_unique_supported_tracks, match_tracks, pull_spotify_from_api,
+    MatchSummary, PullSummary, QueryHint, QueryHintMap, ReviewApplyOutput, ReviewListOutput,
+    SpotifySearcher, TrackSearcher, YtMusicSearcher, collect_unique_supported_tracks,
+    load_query_hints, match_tracks, match_tracks_with_hints, pull_spotify_from_api,
     pull_spotify_from_export, pull_ytmusic_from_browser, review_apply, review_list,
 };

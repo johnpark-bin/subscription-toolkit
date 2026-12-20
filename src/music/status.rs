@@ -6,7 +6,8 @@ use serde::Serialize;
 use crate::error::AppError;
 use crate::migrate::journal::Journal;
 use crate::music::model::Service;
-use crate::music::plan::{music_like_key, music_playlist_item_key};
+use crate::music::plan::{MusicSyncType, TargetLibraryState, build_music_plan};
+use crate::music::push_ytmusic_browser::target_state_from_snapshot;
 use crate::music::store::{
     MUSIC_SCHEMA_VERSION, PairsStore, ReviewState, ReviewStore, load_music_snapshot, load_pairs,
     load_review, prune_expired_music_data,
@@ -33,7 +34,7 @@ pub struct DirectionStatus {
     pub rejected: usize,
     /// 아직 검색하지 않은 곡 수.
     pub unsearched: usize,
-    /// journal 기준 아직 완료되지 않은 확정 곡 쓰기 수(좋아요 + 플레이리스트 항목).
+    /// 대상 스냅샷과 journal 기준 아직 완료되지 않은 확정 곡 쓰기 수(좋아요 + 플레이리스트 항목).
     pub remaining_writes: usize,
 }
 
@@ -124,23 +125,21 @@ fn build_direction(
         }
     }
 
-    let mut remaining_writes = 0usize;
-    for track in snapshot.likes.iter().filter(|t| t.is_supported()) {
-        if let Some(target_key) = pairs.find_pair(&track.key, to)
-            && !journal.is_complete(&music_like_key(to, target_key.id()))
-        {
-            remaining_writes += 1;
-        }
-    }
-    for pl in &snapshot.playlists {
-        for track in pl.items.iter().filter(|t| t.is_supported()) {
-            if let Some(target_key) = pairs.find_pair(&track.key, to)
-                && !journal.is_complete(&music_playlist_item_key(to, &pl.id, target_key.id()))
-            {
-                remaining_writes += 1;
-            }
-        }
-    }
+    let target_state = load_music_snapshot(paths, to, now)?
+        .as_ref()
+        .map(target_state_from_snapshot)
+        .unwrap_or_else(TargetLibraryState::default);
+    let plan = build_music_plan(
+        &snapshot,
+        to,
+        &target_state,
+        pairs,
+        review,
+        journal,
+        &[MusicSyncType::Likes, MusicSyncType::Playlists],
+        &[],
+    );
+    let remaining_writes = plan.likes_to_add.len() + plan.items_to_add();
 
     Ok(DirectionStatus {
         to,

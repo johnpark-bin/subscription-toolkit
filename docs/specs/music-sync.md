@@ -35,6 +35,7 @@ Spotify와 YouTube Music 사이에서 좋아요 곡과 플레이리스트를 양
 | 검토 흐름 | 검토 목록 내보내기, 판정 파일 반영 | 같음 |
 
 - Spotify 읽기 입력은 두 가지다: Web API(OAuth), 계정 데이터 내보내기 파일(JSON).
+- YouTube Music 쓰기는 OAuth API(`--via api`, 기본, 쿼터 장부 사용)와 브라우저 세션(`--via browser`, CDP, 쿼터 미사용) 중 실행마다 하나를 고른다. 대상 상태를 이미 읽어 둔 YouTube Music 스냅샷으로 알 수 있으면 `plan`·`push`는 스냅샷을 대상 상태로 쓴다.
 - 진행 상태·남은 검토 수·남은 쓰기 수 조회, 저장 데이터 삭제(`stk purge`)를 포함한다.
 
 ### 제외
@@ -44,7 +45,6 @@ Spotify와 YouTube Music 사이에서 좋아요 곡과 플레이리스트를 양
 - 팔로우한 아티스트, 저장한 앨범, 팟캐스트·에피소드, 로컬 파일, YouTube Music 업로드 곡, 재생 기록, 추천.
 - 플레이리스트 메타데이터의 지속 동기화(제목·설명·커버 변경 추적), 공동 편집 권한.
 - 두 방향을 한 번에 합치는 자동 양방향 병합. 방향은 실행마다 하나만 지정한다(두 방향을 차례로 실행하면 결과는 합집합이 된다).
-- YouTube Music 쪽 쓰기를 브라우저 세션으로 하는 경로(쓰기는 API만).
 - Spotify·YouTube Music 외 서비스.
 
 ## 3. 확정 사항과 가정
@@ -54,7 +54,7 @@ Spotify와 YouTube Music 사이에서 좋아요 곡과 플레이리스트를 양
 | # | 결정 |
 | --- | --- |
 | D1 | Spotify 읽기는 Web API와 계정 데이터 내보내기 파일을 **둘 다** 지원한다. |
-| D2 | YouTube Music 후보 검색은 **브라우저 세션(CDP)**, YouTube Music 쓰기는 **OAuth API**(기존 journal·쿼터 장부 재사용)로 한다. |
+| D2 | YouTube Music 읽기·검색은 **브라우저 세션(CDP)**, 쓰기는 **OAuth API(기본)**와 **브라우저 세션(`--via browser`)**을 모두 지원한다(2026-12-20 확장). 브라우저 쓰기는 쿼터 대신 journal로 멱등성을 보장한다. |
 | D3 | 동기화는 **추가 전용**이다. |
 | D4 | 프로그램에 **LLM을 배선하지 않는다**. 애매한 곡은 외부 에이전트/사용자가 판정하고 `stk`는 판정을 받아 반영한다. |
 | D5 | **양방향**(Spotify → YouTube Music, YouTube Music → Spotify)을 지원한다. |
@@ -112,7 +112,7 @@ Spotify와 YouTube Music 사이에서 좋아요 곡과 플레이리스트를 양
 | 단계 | 하는 일 | Spotify → YouTube Music | YouTube Music → Spotify |
 | --- | --- | --- | --- |
 | 1. `pull` | 원본 라이브러리를 읽어 스냅샷 저장 | Spotify Web API 또는 내보내기 파일 | 브라우저 세션 |
-| 2. `match` | 쌍이 없는 원본 곡마다 대상에서 후보를 검색하고 점수화. 자동 확정 또는 검토 항목 생성 | 브라우저 세션(YouTube Music 검색) | Spotify Web API(검색) |
+| 2. `match` | 쌍이 없는 원본 곡마다 대상 후보를 점수화. 대상 라이브러리 스냅샷이 있으면 그 안에서 먼저 자동 확정하고, 남은 곡만 원격 검색한다 | 로컬 YouTube Music 스냅샷 → 브라우저 세션(YouTube Music 검색) | 로컬 Spotify 스냅샷 → Spotify Web API(검색) |
 | 3. `review` | 검토 항목 내보내기, 판정 파일 반영 | 네트워크 없음 | 네트워크 없음 |
 | 4. `plan` | 확정 쌍과 대상의 현재 상태를 비교해 쓰기 액션 계산. 쓰기 없음 | YouTube Data API 읽기 | Spotify Web API 읽기 |
 | 5. `push` | 액션 실행, journal 기록 | YouTube Data API 쓰기(쿼터 장부) | Spotify Web API 쓰기 |
@@ -129,11 +129,11 @@ stk music auth status [--json]
 stk music auth logout
 
 stk music pull --from <spotify|ytmusic> [--export <dir|zip>] [--port 9222] [--json]
-stk music match --to <spotify|ytmusic> [--port 9222] [--limit N] [--delay-ms N] [--jitter-ms N] [--json]
+stk music match --to <spotify|ytmusic> [--port 9222] [--query-hints <path>] [--limit N] [--delay-ms N] [--jitter-ms N] [--json]
 stk music review list --to <spotify|ytmusic> [--json]
 stk music review apply --file <path|->  [--json]
-stk music plan --to <spotify|ytmusic> [--types likes,playlists] [--playlist <id|제목>]... [--account target] [--json]
-stk music push --to <spotify|ytmusic> [--types likes,playlists] [--playlist <id|제목>]... [--limit N] [--budget N] [--account target] [--dry-run] [--yes] [--json]
+stk music plan --to <spotify|ytmusic> [--types likes,playlists] [--playlist <id|제목>]... [--account target] [--via api|browser] [--json]
+stk music push --to <spotify|ytmusic> [--types likes,playlists] [--playlist <id|제목>]... [--limit N] [--budget N] [--account target] [--via api|browser] [--port 9222] [--delay-ms 3000] [--jitter-ms 1500] [--dry-run] [--yes] [--json]
 stk music status [--json]
 ```
 
@@ -143,8 +143,9 @@ stk music status [--json]
 - 종료 코드는 기존 표(`docs/usage.md`)를 재사용한다: 0 성공(건너뜀·검토 대기 포함), 1 일반 오류, 2 사용법 오류, 3 인증 문제(Spotify 토큰 없음·만료, 브라우저 미로그인 포함), 4 YouTube 쿼터 예산 소진, 5 부분 실패 또는 재시도 필요(Spotify `429`가 재시도 후에도 지속되는 경우 포함).
 - `pull --from spotify`는 `--export`가 있으면 파일만 읽고 네트워크를 쓰지 않는다. 없으면 Web API를 쓴다.
 - `pull --from ytmusic`과 `match --to ytmusic`은 `--port`의 Chrome 세션이 필요하다. 페이싱은 기존 브라우저 경로의 `--delay-ms`·`--jitter-ms`·재시도 규칙을 따르고 탐지 회피는 넣지 않는다.
-- `match`는 검색만 하고 계정에 쓰지 않는다. `--limit`은 이번 실행에서 검색할 곡 수 상한이다.
+- `match`는 검색만 하고 계정에 쓰지 않는다. `--limit`은 이번 실행에서 검색할 곡 수 상한이다. `--query-hints <path>`는 외부 에이전트가 만든 JSON(`{"schema_version":1,"hints":[{"source":"spotify:...","queries":["..."],"titles":["..."],"artists":["..."]}]}`)의 로컬라이즈 검색어·별칭을 해당 곡에 적용한다. 프로그램 안에서 LLM을 호출하지 않는다.
 - `push --to ytmusic`은 기존 쿼터 장부(`data/quota.json`)와 `--budget`을 공유한다. 좋아요·플레이리스트 생성·항목 추가는 각 50 units다. YouTube Data API 검색(`search.list`, 100 units)은 쓰지 않는다.
+- `--via browser`는 `--to ytmusic`에서만 지원한다. 대상 상태는 저장된 YouTube Music 스냅샷(`pull --from ytmusic`)으로 계산하고(`plan`의 `quota`는 생략), 쓰기는 로그인된 Chrome 세션의 Innertube 요청으로 수행하며 쿼터 장부·`--budget`을 쓰지 않는다. 기본 페이싱은 3초 + 0~1.5초 지터다. 브라우저 프로필에 계정이 여러 개면 요청에 `X-Goog-AuthUser`(현재 세션 인덱스)를 붙이고 Studio 확인도 `?authuser=<인덱스>`로 연다.
 - `--json` 출력의 최상위에는 `schema_version`(정수)을 둔다. 필드 정의는 구현과 함께 `docs/usage.md`에 문서화한다.
 
 ### `--json` 요약 필드(최소)
@@ -194,7 +195,12 @@ stk music status [--json]
 | 매칭 없음 | 후보 없음 또는 1위 점수 < 0.50 | 검토 항목으로 저장하되 `candidates`가 비거나 낮은 점수임을 표시. 외부 판정으로 대상 곡 키를 직접 지정할 수 있다 |
 
 - 임계값과 가중은 한 곳의 상수로 둔다. 설정 파일·옵션으로 노출하지 않는다(필요해지면 추가).
-- 대상 검색어는 `대표 아티스트 + 본제목`을 기본으로 하고, 결과가 없으면 `본제목`만으로 한 번 더 검색한다. 곡당 검색은 최대 2회다. Spotify 검색은 원본에 ISRC가 있으면 `isrc:` 조회를 먼저 한다(YouTube Music 원본에는 ISRC가 없으므로 실제로는 대부분 건너뛴다).
+- 대상 스냅샷(같은 서비스의 `library.json`)이 있으면 원본 곡의 본제목 토큰이 겹치는 대상 곡을 로컬 후보로 먼저 점수화한다. 자동 확정 조건을 만족하면 원격 검색 없이 쌍으로 저장한다(`local_matched`로 집계). 그 밖에는 원격 검색 결과와 로컬 후보를 합쳐 판정한다. 이렇게 하면 이미 대상에 있는 곡을 다시 찾거나 다시 쓰는 작업을 줄인다.
+- 대상 검색어는 `대표 아티스트 + 본제목`을 기본으로 하고, 결과가 없으면 `본제목`만으로 한 번 더 검색한다. `--query-hints`의 힌트 쿼리가 있으면 합쳐 중복 제거 후 곡당 최대 3회 검색한다. Spotify 검색은 원본에 ISRC가 있으면 `isrc:` 조회를 먼저 한다(YouTube Music 원본에는 ISRC가 없으므로 실제로는 대부분 건너뛴다).
+- YouTube Music 검색 응답은 UI와 같은 필터 없는 응답과 `노래`(Songs) 필터 응답을 함께 받아 `videoId` 기준으로 병합한다. 한쪽 응답에만 있는 공식 곡도 후보로 남기고, 같은 `videoId`는 `Song`(`MUSIC_VIDEO_TYPE_ATV`)과 더 풍부한 메타데이터를 보존한다. 최상단 카드(`musicCardShelfRenderer`)의 `videoId`·`musicVideoType`은 `title.runs`뿐 아니라 `onTap`·`navigationEndpoint`·`overlay`에서도 읽는다.
+- 검색 쿼리별 후보는 `videoId` 기준으로 합치고, 자동 확정이 확보된 경우에만 다음 쿼리 검색을 조기 종료한다. 첫 쿼리가 무관한 결과만 반환해도 다음 쿼리를 실행한다.
+- 검색만으로 자동 확정되지 않으면 같은 응답의 앨범 카드(`MPREb...`) 중 원본 앨범·아티스트와 일치하는 공식 앨범(최대 2개, 노래방·트리뷰트 제외)을 `browse`해 수록곡을 후보에 병합한다. 앨범 행에 아티스트/앨범이 비어 있으면 헤더·카드 메타데이터로 채운다.
+- 검색 힌트의 제목·아티스트 별칭은 원본 메타데이터를 지우지 않고 괄호 별칭으로 함께 보존한다. 점수 계산은 원본/별칭 중 일치하는 쪽의 최댓값을 쓴다.
 - 이미 쌍이 있거나 판정이 끝난(거절 포함) 원본 곡은 다시 검색하지 않는다.
 
 ### 7.5 검토 계약
@@ -282,7 +288,8 @@ data/journal.jsonl, data/quota.json  기존 파일 공유
 | `src/error.rs` | Spotify 오류의 종료 코드 매핑. `AppError::Api`는 YouTube `ApiError` 전용이다 | `exit_codes_match_contract` |
 | `src/auth/oauth.rs`, `src/auth/store.rs` | 루프백 콜백·브라우저 열기·PKCE 재사용. `Account`(`source`/`target`)는 YouTube 전용이므로 Spotify 토큰은 별도 파일·타입으로 둔다 | `tests/auth.rs`, YouTube 로그인 흐름 |
 | `src/youtube/mod.rs` | `YouTubeApi`의 기존 메서드(`list_liked_videos`, `list_playlists`, `list_playlist_items`, `create_playlist`, `add_playlist_item`, `like`)로 충분하다. 검색 메서드를 추가하지 않는다 | `tests/http_contract.rs`, `tests/support` 가짜 구현 |
-| `src/browser/`(`cdp.rs`, `page.rs`, 신규 `music.rs`) | `music.youtube.com` 검색·라이브러리 읽기 스크립트와 응답 파서 | `tests/browser_cdp.rs`, 기존 `browser` 명령 |
+| `src/browser/`(`cdp.rs`, `page.rs`, `music.rs`, `music_write.rs`) | `music.youtube.com` 검색·라이브러리 읽기 스크립트와 응답 파서, `www.youtube.com` Innertube 쓰기 클라이언트(`CdpYtMusicWriter`), `X-Goog-AuthUser` 헤더, Studio `authuser` 계정 확인 | `tests/browser_cdp.rs`, `tests/browser_music_cdp.rs`, 기존 `browser` 명령 |
+| `src/music/push_ytmusic_browser.rs` | 브라우저 쓰기 인터페이스(`YtMusicBrowserWriter`), 스냅샷→대상 상태 변환, journal 기반 실행기 | `tests/music_push_browser.rs` |
 | `src/migrate/`(`journal.rs`, `quota.rs`, `executor.rs`, `model.rs`, `status.rs`) | journal·쿼터 장부 재사용. `DataType`·`ActionKind`를 넓히면 `status`·`progress`·`complete_counts`·직렬화에 영향이 가므로, 넓히기 전에 음악 전용 실행 루프가 journal·장부만 공유하는 쪽과 비교해 변경이 작은 쪽을 고른다 | `tests/executor.rs`, `tests/likes.rs`, `tests/playlists.rs`, `tests/subscriptions.rs`, `stk status` 출력 |
 | `Cargo.toml` | 새 의존성 후보: 유니코드 정규화(`unicode-normalization`), 문자열 유사도(`strsim`). AGENTS.md 3장 조건을 확인하고 커밋 본문에 이유를 적는다. 유사도는 직접 구현이 짧으면 의존성을 넣지 않는다 | `Cargo.lock` 동기화, `--locked` 빌드 |
 | 문서 | `docs/usage.md`, `docs/setup.md`, `docs/browser-mode.md`, `docs/services/README.md`, 신규 `docs/services/spotify.md`, `README.md`(주요 명령·구조·문서 표), `AGENTS.md`(2·8장 표현이 구현과 어긋나면) | 상대 링크 유효성 |
@@ -297,6 +304,7 @@ data/journal.jsonl, data/quota.json  기존 파일 공유
 - 시간은 주입한다(`now`). 페이싱 지터는 시드를 고정한다. `STK_HOME`은 임시 디렉터리로 둔다.
 - 기존 기능 보호: `music:` journal 키가 섞인 상태에서 `stk status`·`stk plan`·`stk push`의 출력과 집계가 변하지 않음을 테스트로 확인한다. `stk purge` 기존 동작도 유지한다.
 - 실제 계정 확인(자동 테스트 아님): 브라우저 경로를 바꿨으므로 `stk browser check --port <포트>`와 소량(`--limit` 한 자릿수) 실행을 한다. 로그인된 Chrome이나 Spotify 앱이 없으면 미실행 사유를 작업 보드에 남긴다. 실제 계정에 쓰는 실행은 사용자 확인을 받은 뒤에만 한다.
+- 브라우저 쓰기 경로는 가짜 CDP·가짜 `YtMusicBrowserWriter`로 likes/playlist 생성/항목 추가, `--limit`, journal 재개·매핑 재사용, 건너뜀·실패·인증(종료 코드 3)·재생목록 상한을 검증한다(`tests/browser_music_cdp.rs`, `tests/music_push_browser.rs`). `--via browser` 계획·dry-run이 CDP나 쿼터 없이 동작하는지도 CLI 테스트로 확인한다.
 
 ## 12. 수용 기준
 
@@ -315,12 +323,13 @@ data/journal.jsonl, data/quota.json  기존 파일 공유
 13. 음악 기능을 쓰지 않는 기존 명령의 출력·종료 코드가 변경 전과 같다.
 14. `docs/usage.md`, `docs/setup.md`, `docs/browser-mode.md`, `docs/services/spotify.md`, `docs/services/README.md`, `README.md`가 갱신됐고 상대 링크가 모두 유효하다. `docs/usage.md`에 외부 에이전트가 따라 할 단계별 실행 순서와 JSON 스키마가 있다.
 15. `Cargo.toml` 개발 버전이 마이너로 한 번 올랐고 `Cargo.lock`이 동기화됐다.
+16. `stk music pull --from ytmusic`으로 저장한 대상 라이브러리를 `match`가 먼저 사용하고(검색 0회로 자동 확정), `plan`/`push --via browser`가 CDP·스냅샷만으로 동작하며 journal 밖의 YouTube API 쓰기·쿼터 소모가 없다.
 
 ## 13. 미결 사항
 
 | # | 쟁점 | 현재 처리 | 결정 주체 |
 | --- | --- | --- | --- |
-| O1 | 실세션·실제 파일 확인(Spotify 앱 등록/응답 필드 `item` vs `track`, 실제 내보내기 JSON, `music.youtube.com` 검색 `params` 및 응답 구조) | T0 문서 조사 및 코드 구현(호환 파서 포함) 완료. 실세션(`stk browser check`)·실파일 확인은 환경 미제공으로 미실행 | 실행 세션/사용자(실계정 제공 시) |
+| O1 | 실세션·실제 파일 확인(Spotify 앱 등록/응답 필드 `item` vs `track`, 실제 내보내기 JSON, `music.youtube.com` 검색 `params` 및 응답 구조) | 2026-12-20 실계정 확인: Spotify OAuth·Web API pull(좋아요 777·플레이리스트 13) 성공, YouTube Music 라이브러리 CDP pull(좋아요 771·플레이리스트 16) 성공. 다중 계정 Chrome 프로필에서는 `X-Goog-AuthUser`(SESSION_INDEX) 헤더가 필요함을 확인해 반영했다. 실제 Spotify 개발 모드 refresh token 7일 만료·내보내기 실파일은 미확인 | 실행 세션 |
 | O2 | A3가 실제 계정에서도 참인지(문서상 참) | 실제 계정 소량 쓰기 전 사용자 확인 필요 | 사용자 |
 | O3 | 자동 확정 임계값(0.85/0.05/0.50)의 적정성 | 골든 픽스처와 실제 라이브러리 소량 실행으로 보정 | 실행 세션 |
 | O4 | 팔로우한 타인 플레이리스트를 기본 포함할지(A5) | 기본 포함, `--playlist`로 선택 | 사용자(이견 있으면) |

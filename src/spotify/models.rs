@@ -182,6 +182,7 @@ impl RawMediaItem {
             isrc,
             kind,
             added_at,
+            play_count: None,
         })
     }
 }

@@ -7,6 +7,7 @@
 pub mod cdp;
 pub mod jitter;
 pub mod music;
+pub mod music_write;
 pub mod page;
 pub mod playlists;
 pub mod reconcile;
@@ -21,6 +22,7 @@ pub use music::{
     parse_track_list_response, read_ytmusic_library, read_ytmusic_liked, read_ytmusic_playlists,
     search_ytmusic, ytmusic_browse_js, ytmusic_search_js,
 };
+pub use music_write::{CdpYtMusicWriter, YtMusicWriteOptions};
 pub use playlists::{
     HistoryPlaylistReport, PlaylistCopyReport, copy_history_playlist, copy_missing_playlists,
     read_target_playlists,

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::music::model::{Track, TrackKind};
-use crate::music::normalize::{VersionTag, normalize_track};
+use crate::music::normalize::{VersionTag, normalize_track, title_variants};
 
 /// 본제목 유사도 가중치.
 pub const WEIGHT_TITLE: f64 = 0.40;
@@ -50,13 +50,28 @@ pub fn score_candidate(source: &Track, candidate: &Track) -> CandidateScore {
     let mut weight_total = 0.0;
     let mut reasons = Vec::new();
 
-    let title_sim = text_similarity(&src.main_title, &cand.main_title);
+    let mut src_titles = title_variants(&source.title);
+    if !src.main_title.is_empty() && !src_titles.contains(&src.main_title) {
+        src_titles.push(src.main_title.clone());
+    }
+    let mut cand_titles = title_variants(&candidate.title);
+    if !cand.main_title.is_empty() && !cand_titles.contains(&cand.main_title) {
+        cand_titles.push(cand.main_title.clone());
+    }
+    let title_sim = if src_titles.is_empty() || cand_titles.is_empty() {
+        text_similarity(&src.main_title, &cand.main_title)
+    } else {
+        src_titles
+            .iter()
+            .flat_map(|s| cand_titles.iter().map(move |c| text_similarity(s, c)))
+            .fold(0.0_f64, f64::max)
+    };
     weighted_sum += title_sim * WEIGHT_TITLE;
     weight_total += WEIGHT_TITLE;
     reasons.push(format!("title {title_sim:.2}"));
 
     if !src.artists.is_empty() && !cand.artists.is_empty() {
-        let artist_sim = artist_match_score(&src.artists, &cand.artists);
+        let artist_sim = artist_match_score(&src.artist_groups, &cand.artist_groups);
         weighted_sum += artist_sim * WEIGHT_ARTIST;
         weight_total += WEIGHT_ARTIST;
         reasons.push(format!("artist {artist_sim:.2}"));
@@ -102,6 +117,9 @@ pub fn score_candidate(source: &Track, candidate: &Track) -> CandidateScore {
         score *= NON_SONG_FACTOR;
         reasons.push(format!("kind: {:?} ×{NON_SONG_FACTOR}", candidate.kind));
     }
+    if let Some(plays) = candidate.play_count {
+        reasons.push(format!("plays {plays}"));
+    }
 
     score = score.clamp(0.0, 1.0);
     CandidateScore { score, reasons }
@@ -125,6 +143,7 @@ pub fn score_candidates(source: &Track, candidates: &[Track]) -> Vec<ScoredCandi
     scored.sort_by(|a, b| {
         b.score
             .total_cmp(&a.score)
+            .then_with(|| b.track.play_count.cmp(&a.track.play_count))
             .then_with(|| a.track.key.cmp(&b.track.key))
     });
     scored
@@ -144,15 +163,24 @@ pub fn duration_score(src_ms: u64, cand_ms: u64) -> f64 {
     }
 }
 
-fn artist_match_score(src: &[String], cand: &[String]) -> f64 {
+fn artist_match_score(src: &[Vec<String>], cand: &[Vec<String>]) -> f64 {
+    if src.is_empty() || cand.is_empty() {
+        return 0.0;
+    }
     let mut matched = 0usize;
-    for s in src {
-        if cand.iter().any(|c| artist_matches(s, c)) {
+    for group in src {
+        if group.iter().any(|s| {
+            cand.iter()
+                .any(|c| c.iter().any(|candidate| artist_matches(s, candidate)))
+        }) {
             matched += 1;
         }
     }
     let ratio = matched as f64 / src.len() as f64;
-    let first_matches = cand.iter().any(|c| artist_matches(&src[0], c));
+    let first_matches = src[0].iter().any(|s| {
+        cand.iter()
+            .any(|c| c.iter().any(|candidate| artist_matches(s, candidate)))
+    });
     if first_matches { ratio.max(0.7) } else { ratio }
 }
 
@@ -230,6 +258,7 @@ mod tests {
             isrc: None,
             kind: TrackKind::Song,
             added_at: None,
+            play_count: None,
         }
     }
 
@@ -262,6 +291,36 @@ mod tests {
         // title 1.0 * 0.4 + artist 0.7 * 0.3 over 0.7 = 0.61 / 0.7
         let expected = (0.40 + 0.7 * 0.30) / 0.70;
         assert!((scored.score - expected).abs() < 1e-9);
+    }
+
+    #[test]
+    fn title_parenthetical_alias_and_artist_alias_match() {
+        let src = track("spotify:a", "BOOMBAYAH", &["BLACKPINK"], Some(240_793));
+        let cand = track(
+            "ytmusic:b",
+            "붐바야(Boombayah)",
+            &["BLACKPINK"],
+            Some(241_000),
+        );
+        let scored = score_candidate(&src, &cand);
+        assert!(scored.score > 0.95, "score={}", scored.score);
+        assert!(scored.reasons.iter().any(|r| r.starts_with("title 1.00")));
+
+        let src = track("spotify:c", "Any song", &["ZICO"], Some(227_226));
+        let cand = track("ytmusic:d", "아무노래", &["지코 (ZICO)"], Some(228_000));
+        let scored = score_candidate(&src, &cand);
+        assert!(scored.reasons.iter().any(|r| r.starts_with("artist 1.00")));
+    }
+
+    #[test]
+    fn equal_scores_prefer_higher_play_count() {
+        let src = track("spotify:a", "Song", &["Band"], Some(200_000));
+        let mut low = track("ytmusic:low", "Song", &["Band"], Some(200_000));
+        low.play_count = Some(100);
+        let mut high = track("ytmusic:high", "Song", &["Band"], Some(200_000));
+        high.play_count = Some(100_000_000);
+        let ranked = score_candidates(&src, &[low, high]);
+        assert_eq!(ranked[0].track.key.id(), "high");
     }
 
     #[test]

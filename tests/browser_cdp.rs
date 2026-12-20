@@ -208,12 +208,15 @@ async fn run(
 
 #[tokio::test]
 async fn verify_account_accepts_matching_channel() {
-    let fake = start_fake(vec![json!({
-        "ok": true,
-        "logged_in": true,
-        "channel_id": "UC_DST",
-        "session_index": 0
-    })])
+    let fake = start_fake(vec![
+        json!("1"),
+        json!({
+            "ok": true,
+            "logged_in": true,
+            "channel_id": "UC_DST",
+            "session_index": 1
+        }),
+    ])
     .await;
     let mut cdp = subscription_toolkit::browser::CdpClient::connect(&fake.url)
         .await
@@ -228,10 +231,10 @@ async fn verify_account_accepts_matching_channel() {
     assert_eq!(
         navigations,
         vec![
-            "https://studio.youtube.com/".to_string(),
+            "https://studio.youtube.com/?authuser=1".to_string(),
             "https://www.youtube.com/".to_string()
         ],
-        "Studio에서 확인한 뒤 요청 오리진(www.youtube.com)으로 돌아온다"
+        "세션 인덱스로 Studio를 열어 확인한 뒤 요청 오리진(www.youtube.com)으로 돌아온다"
     );
     assert!(
         fake.expressions
@@ -245,11 +248,14 @@ async fn verify_account_accepts_matching_channel() {
 
 #[tokio::test]
 async fn verify_account_rejects_other_channel() {
-    let fake = start_fake(vec![json!({
-        "ok": true,
-        "logged_in": true,
-        "channel_id": "UC_OTHER"
-    })])
+    let fake = start_fake(vec![
+        json!("0"),
+        json!({
+            "ok": true,
+            "logged_in": true,
+            "channel_id": "UC_OTHER"
+        }),
+    ])
     .await;
     let mut cdp = subscription_toolkit::browser::CdpClient::connect(&fake.url)
         .await
@@ -265,6 +271,7 @@ async fn verify_account_rejects_other_channel() {
 #[tokio::test]
 async fn verify_account_requires_login() {
     let fake = start_fake(vec![
+        json!("2"),
         json!({"ok": true, "logged_in": false, "channel_id": null}),
     ])
     .await;

@@ -63,6 +63,8 @@ pub struct NormalizedTrack {
     pub main_title: String,
     /// 분리·정규화된 아티스트 목록(제목 내 `feat.` 아티스트 포함).
     pub artists: Vec<String>,
+    /// 원본 아티스트별 정규화 별칭 묶음(예: `Ryūichi (坂本龍一)` → `[ryūichi, 坂本龍一]`).
+    pub artist_groups: Vec<Vec<String>>,
     /// 정규화된 앨범명(없으면 `None`).
     pub album: Option<String>,
     /// 제목/수식어에서 뽑은 감점 대상 버전 태그 집합.
@@ -112,12 +114,43 @@ pub fn normalize_track(track: &Track) -> NormalizedTrack {
 
     let main_title = normalize_text(&clean_title);
 
-    // 아티스트 중복 제거(순서 유지).
+    // 아티스트 중복 제거(순서 유지). `아이유(IU)` 같은 괄호 별칭은 본명과 별칭을 모두 남긴다.
+    // 같은 본명을 가진 항목은 하나의 별칭 묶음으로 합쳐 비교 시 최댓값을 쓸 수 있게 한다.
     let mut artists = Vec::new();
+    let mut artist_groups: Vec<Vec<String>> = Vec::new();
     for artist in raw_artists {
-        let norm = normalize_text(&artist);
-        if !norm.is_empty() && !artists.contains(&norm) {
-            artists.push(norm);
+        let base = normalize_text(&strip_parenthetical_alias(&artist));
+        let mut group: Vec<String> = Vec::new();
+        if !base.is_empty() {
+            if !artists.contains(&base) {
+                artists.push(base.clone());
+            }
+            group.push(base.clone());
+        }
+        for alias in extract_parenthetical_aliases(&artist) {
+            let norm = normalize_text(&strip_parenthetical_alias(&alias));
+            if !norm.is_empty() {
+                if !artists.contains(&norm) {
+                    artists.push(norm.clone());
+                }
+                if !group.contains(&norm) {
+                    group.push(norm);
+                }
+            }
+        }
+        if !group.is_empty() {
+            if let Some(existing) = artist_groups
+                .iter_mut()
+                .find(|existing| existing.iter().any(|name| group.contains(name)))
+            {
+                for name in group {
+                    if !existing.contains(&name) {
+                        existing.push(name);
+                    }
+                }
+            } else {
+                artist_groups.push(group);
+            }
         }
     }
 
@@ -133,6 +166,7 @@ pub fn normalize_track(track: &Track) -> NormalizedTrack {
     NormalizedTrack {
         main_title,
         artists,
+        artist_groups,
         album,
         version_tags,
         is_remaster,
@@ -183,6 +217,93 @@ pub fn search_queries(source: &Track, target: Service) -> Vec<String> {
 
 fn nfkc_lower(input: &str) -> String {
     input.nfkc().collect::<String>().to_lowercase()
+}
+
+/// 괄호 안 별칭 조각을 추출한다(예: `아이유(IU)` → `IU`, `BTS (방탄소년단)` → `방탄소년단`).
+fn extract_parenthetical_aliases(artist: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut depth = 0usize;
+    for ch in artist.chars() {
+        match ch {
+            '(' | '[' | '{' => {
+                if depth == 0 {
+                    current.clear();
+                } else {
+                    current.push(ch);
+                }
+                depth += 1;
+            }
+            ')' | ']' | '}' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    let trimmed = current.trim();
+                    if !trimmed.is_empty() {
+                        out.push(trimmed.to_string());
+                    }
+                    current.clear();
+                } else {
+                    current.push(ch);
+                }
+            }
+            _ if depth > 0 => current.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// 제목의 기본형과 괄호/대괄호 별칭을 정규화해 비교 후보로 돌려준다.
+///
+/// 예: `붐바야(Boombayah)` → `["붐바야", "boombayah"]`.
+pub fn title_variants(raw_title: &str) -> Vec<String> {
+    let lower = nfkc_lower(raw_title);
+    let (base, modifiers) = split_title_modifiers(&lower);
+    let base = base.trim().to_string();
+    let mut out = Vec::new();
+    let mut candidates = vec![(base.clone(), true)];
+    for modifier in modifiers {
+        candidates.push((modifier, false));
+    }
+    for (text, is_base) in candidates {
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        if !is_base && (!extract_featured_artists(text).is_empty() || looks_like_modifier(text)) {
+            continue;
+        }
+        let norm = normalize_text(text);
+        if !norm.is_empty() && !out.contains(&norm) {
+            out.push(norm);
+        }
+    }
+    if out.is_empty() {
+        let norm = normalize_text(&lower);
+        if !norm.is_empty() {
+            out.push(norm);
+        }
+    }
+    out
+}
+
+fn strip_parenthetical_alias(artist: &str) -> String {
+    let mut out = String::with_capacity(artist.len());
+    let mut depth = 0usize;
+    for ch in artist.chars() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' if depth > 0 => depth -= 1,
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        artist.trim().to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 fn strip_channel_suffix(artist: &str) -> String {
@@ -481,7 +602,14 @@ mod tests {
             isrc: None,
             kind: TrackKind::Song,
             added_at: None,
+            play_count: None,
         }
+    }
+
+    #[test]
+    fn strips_parenthetical_artist_aliases() {
+        let track = normalize_track(&mk_track("Spring Day", &["BTS (방탄소년단)"], None));
+        assert_eq!(track.artists, vec!["bts", "방탄소년단"]);
     }
 
     #[test]

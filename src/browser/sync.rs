@@ -78,9 +78,21 @@ pub async fn verify_account(
     cdp: &mut CdpClient,
     expected_channel_id: &str,
 ) -> Result<Value, AppError> {
+    // 여러 계정이 로그인된 프로필에서는 authuser 없이 연 Studio가 기본 계정으로 가
+    // 다른 페이지로 리다이렉트될 수 있다. 현재 페이지의 세션 인덱스로 Studio 주소를 맞춘다.
+    let mut session_index = current_session_index(cdp).await;
+    if session_index.is_none() {
+        cdp.navigate(page::YOUTUBE_URL).await.map_err(cdp_error)?;
+        let _ = cdp.wait_for_ytcfg().await;
+        session_index = current_session_index(cdp).await;
+    }
+    let studio_url = match session_index.as_deref() {
+        Some(index) if !index.is_empty() => format!("{}?authuser={index}", page::STUDIO_URL),
+        _ => page::STUDIO_URL.to_string(),
+    };
     // 일반 YouTube 페이지의 ytcfg에는 CHANNEL_ID가 없을 수 있다. Studio는 채널 단위로
     // 동작하므로 현재 세션의 채널 ID를 확실히 알려준다.
-    cdp.navigate(page::STUDIO_URL).await.map_err(cdp_error)?;
+    cdp.navigate(&studio_url).await.map_err(cdp_error)?;
     let account = cdp.evaluate(&page::account_js()).await.map_err(cdp_error)?;
 
     let logged_in = account["logged_in"].as_bool().unwrap_or(false);
@@ -108,6 +120,15 @@ pub async fn verify_account(
     // 요청은 www.youtube.com 오리진에서 보내야 CORS를 통과한다.
     cdp.navigate(page::YOUTUBE_URL).await.map_err(cdp_error)?;
     Ok(account)
+}
+
+async fn current_session_index(cdp: &mut CdpClient) -> Option<String> {
+    let expression = "(() => { const c = window.ytcfg; if (!c || typeof c.get !== 'function') return ''; const value = c.get('SESSION_INDEX'); return (value === undefined || value === null) ? '' : String(value); })()";
+    let value = cdp.evaluate(expression).await.ok()?;
+    value
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
 }
 
 pub(crate) async fn send(

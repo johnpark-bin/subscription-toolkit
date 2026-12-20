@@ -70,6 +70,7 @@ mod tests {
                 isrc: None,
                 kind: TrackKind::Song,
                 added_at: None,
+                play_count: None,
             },
             score,
             reasons: vec![],

@@ -3,7 +3,8 @@
 //! 네트워크·브라우저 호출은 trait([`SpotifyApi`], [`TrackSearcher`]) 뒤에 두어
 //! 테스트에서 가짜 구현으로 결정적으로 검증할 수 있게 한다.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::str::FromStr;
 
 use async_trait::async_trait;
@@ -13,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use crate::browser::music::YtMusicReader;
 use crate::error::AppError;
 use crate::music::decide::{Decision, decide};
-use crate::music::model::{LibrarySnapshot, Service, Track, TrackKey};
-use crate::music::normalize::search_queries;
+use crate::music::model::{LibrarySnapshot, Service, Track, TrackKey, merge_search_tracks};
+use crate::music::normalize::{normalize_track, search_queries};
 use crate::music::store::{
     DecidedBy, MUSIC_SCHEMA_VERSION, ReviewItem, ReviewState, load_music_snapshot, load_pairs,
     load_review, save_music_snapshot, save_pairs, save_review,
@@ -24,9 +25,17 @@ use crate::spotify::{SpotifyApi, load_spotify_export, read_spotify_library};
 
 /// 곡 후보 검색 추상화(`match` 단계용).
 #[async_trait]
-pub trait TrackSearcher {
+pub trait TrackSearcher: Send {
     /// 대상 서비스에서 검색어로 후보 곡 목록을 조회한다.
     async fn search(&mut self, query: &str) -> Result<Vec<Track>, AppError>;
+    /// 검색 결과에 포함된 앨범 카드 등을 조회해 추가 후보를 돌려준다.
+    async fn search_albums(
+        &mut self,
+        _source: &Track,
+        _query: &str,
+    ) -> Result<Vec<Track>, AppError> {
+        Ok(Vec::new())
+    }
 }
 
 /// Spotify Web API 기반 검색기.
@@ -67,6 +76,10 @@ impl<'a> YtMusicSearcher<'a> {
 impl TrackSearcher for YtMusicSearcher<'_> {
     async fn search(&mut self, query: &str) -> Result<Vec<Track>, AppError> {
         self.reader.search(query).await
+    }
+
+    async fn search_albums(&mut self, source: &Track, query: &str) -> Result<Vec<Track>, AppError> {
+        self.reader.search_albums(source, query).await
     }
 }
 
@@ -148,6 +161,8 @@ pub struct MatchSummary {
     pub to: Service,
     /// 이번 실행에서 검색한 곡 수.
     pub searched: usize,
+    /// 대상 라이브러리 스냅샷만으로 자동 확정한 곡 수.
+    pub local_matched: usize,
     /// 자동 확정된 곡 수.
     pub auto_matched: usize,
     /// 검토 대기로 들어간 곡 수.
@@ -160,13 +175,116 @@ pub struct MatchSummary {
     pub remaining: usize,
 }
 
-/// 원본 스냅샷에서 아직 쌍/거절/검토 상태가 없는 곡을 검색해 점수화·판정한다.
-pub async fn match_tracks(
+/// 외부 에이전트가 보완한 검색어·별칭 힌트.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueryHint {
+    /// 원본 곡 키(`spotify:...`).
+    pub source: String,
+    /// 검색에 함께 사용할 대체 쿼리.
+    #[serde(default)]
+    pub queries: Vec<String>,
+    /// 원본 제목의 교차 문자/번역 별칭.
+    #[serde(default)]
+    pub titles: Vec<String>,
+    /// 원본 아티스트의 교차 문자/번역 별칭.
+    #[serde(default)]
+    pub artists: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct QueryHintsFile {
+    schema_version: u32,
+    hints: Vec<QueryHint>,
+}
+
+/// 원본 곡 키로 조회하는 검색 힌트 테이블.
+pub type QueryHintMap = HashMap<TrackKey, QueryHint>;
+
+/// 외부 판정 JSON 파일에서 검색 힌트를 읽는다.
+pub fn load_query_hints(path: &Path) -> Result<QueryHintMap, AppError> {
+    let raw = std::fs::read_to_string(path).map_err(|err| {
+        AppError::Config(format!(
+            "검색 힌트 파일을 읽을 수 없습니다({}): {err}",
+            path.display()
+        ))
+    })?;
+    let file: QueryHintsFile = serde_json::from_str(&raw).map_err(|err| {
+        AppError::Config(format!(
+            "검색 힌트 JSON을 해석할 수 없습니다({}): {err}",
+            path.display()
+        ))
+    })?;
+    if file.schema_version != 1 {
+        return Err(AppError::Config(format!(
+            "지원하지 않는 검색 힌트 schema_version: {}",
+            file.schema_version
+        )));
+    }
+    let mut out = HashMap::new();
+    for hint in file.hints {
+        let key = TrackKey::from_str(&hint.source).map_err(|err| {
+            AppError::Config(format!(
+                "검색 힌트 원본 키가 잘못되었습니다({}): {err}",
+                hint.source
+            ))
+        })?;
+        out.insert(key, hint);
+    }
+    Ok(out)
+}
+
+fn apply_query_hint(track: &Track, hint: &QueryHint) -> Track {
+    let mut out = track.clone();
+    if !hint.titles.is_empty() {
+        let mut title = track.title.clone();
+        let lower = title.to_lowercase();
+        for alias in &hint.titles {
+            let alias = alias.trim();
+            if !alias.is_empty() && !lower.contains(&alias.to_lowercase()) {
+                title = format!("{title} ({alias})");
+            }
+        }
+        out.title = title;
+    }
+    if !hint.artists.is_empty() {
+        // 원본 아티스트를 지우지 않고, 별칭을 같은 본명의 괄호 별칭으로 추가한다.
+        // 정규화 시 하나의 별칭 묶음이 되어 원본/힌트 중 일치하는 쪽으로 최대 점수를 낸다.
+        let aliases: Vec<String> = hint
+            .artists
+            .iter()
+            .map(|alias| alias.trim().to_string())
+            .filter(|alias| !alias.is_empty())
+            .collect();
+        if out.artists.is_empty() {
+            out.artists = aliases;
+        } else if let Some(original) = out.artists.first().cloned() {
+            for alias in aliases {
+                let already_present = out.artists.iter().any(|artist| {
+                    artist.to_lowercase() == alias.to_lowercase()
+                        || artist
+                            .to_lowercase()
+                            .contains(&format!("({})", alias.to_lowercase()))
+                        || artist
+                            .to_lowercase()
+                            .contains(&format!("[{}]", alias.to_lowercase()))
+                });
+                if !already_present {
+                    out.artists.push(format!("{original} ({alias})"));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 검색 힌트를 사용해 원본 스냅샷의 미매칭 곡을 검색·점수화·판정한다.
+pub async fn match_tracks_with_hints(
     paths: &Paths,
     target: Service,
     searcher: &mut dyn TrackSearcher,
     limit: Option<usize>,
     now: DateTime<Utc>,
+    query_hints: Option<&QueryHintMap>,
 ) -> Result<MatchSummary, AppError> {
     let source_service = target.opposite();
     let Some(snapshot) = load_music_snapshot(paths, source_service, now)? else {
@@ -176,6 +294,10 @@ pub async fn match_tracks(
     };
 
     let unique_tracks = collect_unique_supported_tracks(&snapshot);
+    // 대상 라이브러리가 이미 있다면 먼저 그 안에서 후보를 찾는다. 기존에 같은 곡이
+    // 있으면 검색 요청 없이 쌍으로 확정해 작업 수를 줄인다.
+    let target_snapshot = load_music_snapshot(paths, target, now)?;
+    let local_index = target_snapshot.as_ref().map(build_local_candidate_index);
     let mut pairs = load_pairs(paths)?;
     let mut review_store = load_review(paths, now)?;
 
@@ -195,23 +317,82 @@ pub async fn match_tracks(
     let total_pending = pending.len();
     let run_count = limit.map_or(total_pending, |l| l.min(total_pending));
     let mut searched = 0usize;
+    let mut local_matched = 0usize;
     let mut auto_matched = 0usize;
     let mut review = 0usize;
     let mut unmatched = 0usize;
+    let mut processed = 0usize;
 
     for track in pending.into_iter().take(run_count) {
-        let queries = search_queries(&track, target);
-        let mut candidates = Vec::new();
-        for query in queries.into_iter().take(2) {
+        processed += 1;
+        let scoring_track = query_hints
+            .and_then(|hints| hints.get(&track.key))
+            .map_or_else(|| track.clone(), |hint| apply_query_hint(&track, hint));
+        let local_candidates = local_index
+            .as_ref()
+            .map(|index| local_title_candidates(index, &scoring_track))
+            .unwrap_or_default();
+        if !local_candidates.is_empty()
+            && let Decision::AutoMatched(winner) = decide(&scoring_track, &local_candidates)
+        {
+            pairs.upsert_pair(
+                &track.key,
+                &winner.track.key,
+                DecidedBy::Heuristic,
+                Some(winner.score),
+                now,
+            );
+            review_store.remove_item(&track.key, target, now);
+            auto_matched += 1;
+            local_matched += 1;
+            save_pairs(paths, &pairs)?;
+            save_review(paths, &review_store)?;
+            continue;
+        }
+
+        let mut queries: Vec<String> = Vec::new();
+        let mut push_query = |query: String| {
+            let trimmed = query.trim();
+            if !trimmed.is_empty() && !queries.iter().any(|q| q == trimmed) && queries.len() < 3 {
+                queries.push(trimmed.to_string());
+            }
+        };
+        if let Some(hint) = query_hints.and_then(|hints| hints.get(&track.key)) {
+            for query in &hint.queries {
+                push_query(query.clone());
+            }
+        }
+        for query in search_queries(&track, target) {
+            push_query(query);
+        }
+        drop(push_query);
+        let mut candidates = local_candidates;
+        for query in queries {
             let found = searcher.search(&query).await?;
             if !found.is_empty() {
-                candidates = found;
+                candidates = merge_search_tracks(candidates, found);
+            }
+            if matches!(
+                decide(&scoring_track, &candidates),
+                Decision::AutoMatched(_)
+            ) {
+                break;
+            }
+            let album_found = searcher.search_albums(&scoring_track, &query).await?;
+            if !album_found.is_empty() {
+                candidates = merge_search_tracks(candidates, album_found);
+            }
+            // 후보가 노이즈뿐이면 다음 쿼리도 실행해 원본/힌트/앨범 쿼리 결과를 합친다.
+            if matches!(
+                decide(&scoring_track, &candidates),
+                Decision::AutoMatched(_)
+            ) {
                 break;
             }
         }
         searched += 1;
 
-        match decide(&track, &candidates) {
+        match decide(&scoring_track, &candidates) {
             Decision::AutoMatched(winner) => {
                 pairs.upsert_pair(
                     &track.key,
@@ -260,12 +441,64 @@ pub async fn match_tracks(
         schema_version: MUSIC_SCHEMA_VERSION,
         to: target,
         searched,
+        local_matched,
         auto_matched,
         review,
         unmatched,
         already_paired,
-        remaining: total_pending.saturating_sub(searched),
+        remaining: total_pending.saturating_sub(processed),
     })
+}
+
+/// 검색 힌트 없이 원본 스냅샷에서 아직 쌍/거절/검토 상태가 없는 곡을 검색해 점수화·판정한다.
+pub async fn match_tracks(
+    paths: &Paths,
+    target: Service,
+    searcher: &mut dyn TrackSearcher,
+    limit: Option<usize>,
+    now: DateTime<Utc>,
+) -> Result<MatchSummary, AppError> {
+    match_tracks_with_hints(paths, target, searcher, limit, now, None).await
+}
+
+struct LocalCandidateIndex {
+    tracks: Vec<Track>,
+    by_title_token: HashMap<String, Vec<usize>>,
+}
+
+fn build_local_candidate_index(snapshot: &LibrarySnapshot) -> LocalCandidateIndex {
+    let tracks = collect_unique_supported_tracks(snapshot);
+    let mut by_title_token: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, track) in tracks.iter().enumerate() {
+        let norm = normalize_track(track);
+        for token in norm.main_title.split_whitespace() {
+            by_title_token
+                .entry(token.to_string())
+                .or_default()
+                .push(index);
+        }
+    }
+    LocalCandidateIndex {
+        tracks,
+        by_title_token,
+    }
+}
+
+/// 본제목 토큰이 겹치는 대상 라이브러리 곡을 후보로 추린다.
+fn local_title_candidates(index: &LocalCandidateIndex, source: &Track) -> Vec<Track> {
+    let norm = normalize_track(source);
+    let mut indices: Vec<usize> = Vec::new();
+    for token in norm.main_title.split_whitespace() {
+        if let Some(found) = index.by_title_token.get(token) {
+            indices.extend(found.iter().copied());
+        }
+    }
+    indices.sort_unstable();
+    indices.dedup();
+    indices
+        .into_iter()
+        .map(|i| index.tracks[i].clone())
+        .collect()
 }
 
 /// 스냅샷의 좋아요 + 플레이리스트에서 지원되는 고유 곡을 순서대로 모은다.
@@ -496,4 +729,65 @@ pub fn review_apply(
         rejected_count,
         invalid,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::music::model::TrackKind;
+    use crate::music::score::score_candidate;
+
+    fn track(key: &str, title: &str, artists: Vec<&str>) -> Track {
+        Track {
+            key: TrackKey::spotify(key).expect("키"),
+            title: title.into(),
+            artists: artists.into_iter().map(str::to_string).collect(),
+            album: Some("Album".into()),
+            duration_ms: Some(215_000),
+            isrc: None,
+            kind: TrackKind::Song,
+            added_at: None,
+            play_count: None,
+        }
+    }
+
+    #[test]
+    fn query_hint_preserves_original_artist_and_matches_best_alias() {
+        let source = track("spHint", "Merry Christmas", vec!["Ryuichi Sakamoto"]);
+        let hint = QueryHint {
+            source: "spotify:spHint".into(),
+            queries: vec!["坂本龍一 メリクリ".into()],
+            titles: vec![],
+            artists: vec!["坂本龍一".into()],
+        };
+        let hinted = apply_query_hint(&source, &hint);
+        assert!(
+            hinted.artists.iter().any(|a| a == "Ryuichi Sakamoto"),
+            "원본 아티스트가 보존되어야 한다: {:?}",
+            hinted.artists
+        );
+        assert!(
+            hinted.artists.iter().any(|a| a.contains("坂本龍一")),
+            "힌트 아티스트가 추가되어야 한다: {:?}",
+            hinted.artists
+        );
+        let candidate = Track {
+            key: TrackKey::ytmusic("ytHint").expect("키"),
+            title: "Merry Christmas".into(),
+            artists: vec!["坂本龍一".into()],
+            album: Some("Album".into()),
+            duration_ms: Some(215_000),
+            isrc: None,
+            kind: TrackKind::Song,
+            added_at: None,
+            play_count: None,
+        };
+        let scored = score_candidate(&hinted, &candidate);
+        assert!(
+            scored.reasons.iter().any(|r| r.starts_with("artist 1.00")),
+            "별칭 최댓값 매칭이어야 한다: {:?}",
+            scored.reasons
+        );
+        assert!(scored.score >= 0.99, "score={}", scored.score);
+    }
 }
