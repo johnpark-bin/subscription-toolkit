@@ -1,6 +1,7 @@
 //! Google OAuth 인증, 토큰 저장, 액세스 토큰 공급.
 
 pub mod oauth;
+pub mod spotify;
 pub mod store;
 
 use async_trait::async_trait;
