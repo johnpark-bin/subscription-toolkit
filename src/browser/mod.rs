@@ -6,6 +6,7 @@
 
 pub mod cdp;
 pub mod jitter;
+pub mod music;
 pub mod page;
 pub mod playlists;
 pub mod reconcile;
@@ -13,6 +14,13 @@ pub mod sync;
 pub mod watch_later;
 
 pub use cdp::{CdpClient, CdpError, PageResponse};
+pub use music::{
+    CdpYtMusicClient, YOUTUBE_MUSIC_URL, YTMUSIC_LIKED_BROWSE_ID, YTMUSIC_PLAYLISTS_BROWSE_ID,
+    YTMUSIC_SONGS_SEARCH_PARAMS, YtMusicReadOptions, YtMusicReader, ensure_auth_error,
+    parse_duration_ms, parse_playlist_list_response, parse_search_response,
+    parse_track_list_response, read_ytmusic_library, read_ytmusic_liked, read_ytmusic_playlists,
+    search_ytmusic, ytmusic_browse_js, ytmusic_search_js,
+};
 pub use playlists::{
     HistoryPlaylistReport, PlaylistCopyReport, copy_history_playlist, copy_missing_playlists,
     read_target_playlists,

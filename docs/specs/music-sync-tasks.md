@@ -37,7 +37,7 @@
 | T2 | Spotify 인증(PKCE)과 토큰 저장 | T0 | 완료 |
 | T3 | Spotify 클라이언트(읽기·검색·쓰기)와 오류 매핑 | T2 | 완료 |
 | T4 | Spotify 내보내기 파일 파서 | T1 | 완료 |
-| T5 | 브라우저 YouTube Music 읽기·검색 | T0, T1 | 대기 |
+| T5 | 브라우저 YouTube Music 읽기·검색 | T0, T1 | 완료 |
 | T6 | 저장소(스냅샷·쌍·검토)와 `pull`·`match`·`review` 명령 | T1, T3, T4, T5 | 대기 |
 | T7 | `plan`·`push --to ytmusic`(YouTube API, journal·쿼터) | T6 | 대기 |
 | T8 | `plan`·`push --to spotify` | T6 | 대기 |
@@ -84,8 +84,8 @@
 
 - 할 일: `src/browser/`에 `music.youtube.com` 검색, 좋아요 곡, 플레이리스트·항목 읽기 스크립트와 응답 파서를 추가한다. 페이싱·재시도는 기존 규칙, 탐지 회피 없음.
 - 완료 조건: 가짜 CDP 서버 테스트로 검색 결과 파싱(곡/영상 구분, 아티스트·앨범·길이), 연속 페이지, 미로그인(종료 코드 3), 429·5xx 재시도를 검증한다. 기존 `tests/browser_cdp.rs`가 그대로 통과한다. 수용 기준 4의 읽기 부분.
-- 검증 근거: (완료 시 기록)
-- 남은 쟁점: 응답 구조는 실제 세션에서 채집해야 한다. 채집한 응답은 가공해서(계정 정보·토큰 제거) 픽스처로 쓴다. 세션이 없으면 `차단`으로 두고 사용자에게 로그인된 Chrome 실행을 요청한다.
+- 검증 근거: rebase 후 `../stk-wt-ytmusic-browser`에서 `./build.sh test --platform macos` 통과(`lint`, `unit` 89[+5 `browser::music`], `integration` 141[`browser_music_cdp` 6, `browser_cdp` 22 포함], `doc` 0, 실패 0). `src/browser/music.rs`에 `unwrap`/`expect`/`panic!`/`unsafe` 없음 확인.
+- 남은 쟁점: 실제 로그인된 Chrome `music.youtube.com` 세션 캡처·`YTMUSIC_SONGS_SEARCH_PARAMS` 실측 확인(`stk browser check`)은 T11에서 실행한다.
 
 ### T6. 저장소와 `pull`·`match`·`review`
 
@@ -134,8 +134,8 @@
 세션을 끝낼 때 아래 항목을 현재 상태로 덮어쓴다(누적하지 않는다).
 
 - 기준선(변경 전 `./build.sh test --platform macos` 결과): 통과 — `lint`, `unit` 69, `integration` 110(`auth` 8, `browser_cdp` 22, `build_entry` 9, `cli` 19, `executor` 6, `history` 13, `http_contract` 14, `likes` 4, `playlists` 5, `reconcile_api` 4, `subscriptions` 6), `doc` 0(실패 0). Linux/Windows는 현재 호스트에서 미실행.
-- 진행 중인 작업과 브랜치: T2 (`feat/2026-12-20-music-spotify-auth`, worktree 병렬 구현 중)
-- 병합되지 않은 브랜치·worktree: `feat/2026-12-20-music-spotify-auth` (`../stk-wt-spotify-auth`)
-- 다음에 할 일: T2 병합 후 T3·T4·T5 병렬/순차 진행
+- 진행 중인 작업과 브랜치: 없음
+- 병합되지 않은 브랜치·worktree: 없음
+- 다음에 할 일: T6 (저장소 및 `pull`·`match`·`review` 명령 + `auth` CLI 배선)
 - 사용자 확인 대기: 없음
 - 미실행 검증과 사유: 로그인된 Chrome(`127.0.0.1:9222`)과 Spotify 개발자 앱·내보내기 실파일 미제공으로 T0 실세션 확인 미실행(스펙 13장 O1·O2 이관).
