@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::browser::music::YtMusicReader;
 use crate::error::AppError;
 use crate::music::decide::{Decision, decide};
-use crate::music::model::{LibrarySnapshot, Service, Track, TrackKey};
+use crate::music::model::{LibrarySnapshot, Service, Track, TrackKey, merge_search_tracks};
 use crate::music::normalize::{normalize_track, search_queries};
 use crate::music::store::{
     DecidedBy, MUSIC_SCHEMA_VERSION, ReviewItem, ReviewState, load_music_snapshot, load_pairs,
@@ -235,8 +235,32 @@ fn apply_query_hint(track: &Track, hint: &QueryHint) -> Track {
         out.title = title;
     }
     if !hint.artists.is_empty() {
-        // 로컬라이즈된 공식 결과와 바로 맞도록 힌트 아티스트를 우선 사용한다.
-        out.artists = hint.artists.clone();
+        // 원본 아티스트를 지우지 않고, 별칭을 같은 본명의 괄호 별칭으로 추가한다.
+        // 정규화 시 하나의 별칭 묶음이 되어 원본/힌트 중 일치하는 쪽으로 최대 점수를 낸다.
+        let aliases: Vec<String> = hint
+            .artists
+            .iter()
+            .map(|alias| alias.trim().to_string())
+            .filter(|alias| !alias.is_empty())
+            .collect();
+        if out.artists.is_empty() {
+            out.artists = aliases;
+        } else if let Some(original) = out.artists.first().cloned() {
+            for alias in aliases {
+                let already_present = out.artists.iter().any(|artist| {
+                    artist.to_lowercase() == alias.to_lowercase()
+                        || artist
+                            .to_lowercase()
+                            .contains(&format!("({})", alias.to_lowercase()))
+                        || artist
+                            .to_lowercase()
+                            .contains(&format!("[{}]", alias.to_lowercase()))
+                });
+                if !already_present {
+                    out.artists.push(format!("{original} ({alias})"));
+                }
+            }
+        }
     }
     out
 }
@@ -314,16 +338,23 @@ pub async fn match_tracks_with_hints(
             continue;
         }
 
-        let queries = query_hints
-            .and_then(|hints| hints.get(&track.key))
-            .map(|hint| {
-                let mut queries = hint.queries.clone();
-                queries.extend(search_queries(&track, target));
-                queries
-            })
-            .unwrap_or_else(|| search_queries(&track, target));
+        let mut queries: Vec<String> = Vec::new();
+        let mut push_query = |query: String| {
+            if !query.trim().is_empty() && !queries.contains(&query) && queries.len() < 3 {
+                queries.push(query);
+            }
+        };
+        if let Some(hint) = query_hints.and_then(|hints| hints.get(&track.key)) {
+            for query in &hint.queries {
+                push_query(query.clone());
+            }
+        }
+        for query in search_queries(&track, target) {
+            push_query(query);
+        }
+        drop(push_query);
         let mut candidates = local_candidates;
-        for query in queries.into_iter().take(2) {
+        for query in queries {
             let found = searcher.search(&query).await?;
             if !found.is_empty() {
                 let mut seen: HashSet<TrackKey> = candidates
@@ -677,4 +708,65 @@ pub fn review_apply(
         rejected_count,
         invalid,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::music::model::TrackKind;
+    use crate::music::score::score_candidate;
+
+    fn track(key: &str, title: &str, artists: Vec<&str>) -> Track {
+        Track {
+            key: TrackKey::spotify(key).expect("키"),
+            title: title.into(),
+            artists: artists.into_iter().map(str::to_string).collect(),
+            album: Some("Album".into()),
+            duration_ms: Some(215_000),
+            isrc: None,
+            kind: TrackKind::Song,
+            added_at: None,
+            play_count: None,
+        }
+    }
+
+    #[test]
+    fn query_hint_preserves_original_artist_and_matches_best_alias() {
+        let source = track("spHint", "Merry Christmas", vec!["Ryuichi Sakamoto"]);
+        let hint = QueryHint {
+            source: "spotify:spHint".into(),
+            queries: vec!["坂本龍一 メリクリ".into()],
+            titles: vec![],
+            artists: vec!["坂本龍一".into()],
+        };
+        let hinted = apply_query_hint(&source, &hint);
+        assert!(
+            hinted.artists.iter().any(|a| a == "Ryuichi Sakamoto"),
+            "원본 아티스트가 보존되어야 한다: {:?}",
+            hinted.artists
+        );
+        assert!(
+            hinted.artists.iter().any(|a| a.contains("坂本龍一")),
+            "힌트 아티스트가 추가되어야 한다: {:?}",
+            hinted.artists
+        );
+        let candidate = Track {
+            key: TrackKey::ytmusic("ytHint").expect("키"),
+            title: "Merry Christmas".into(),
+            artists: vec!["坂本龍一".into()],
+            album: Some("Album".into()),
+            duration_ms: Some(215_000),
+            isrc: None,
+            kind: TrackKind::Song,
+            added_at: None,
+            play_count: None,
+        };
+        let scored = score_candidate(&hinted, &candidate);
+        assert!(
+            scored.reasons.iter().any(|r| r.starts_with("artist 1.00")),
+            "별칭 최댓값 매칭이어야 한다: {:?}",
+            scored.reasons
+        );
+        assert!(scored.score >= 0.99, "score={}", scored.score);
+    }
 }

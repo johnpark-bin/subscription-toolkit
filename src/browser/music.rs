@@ -17,6 +17,7 @@ use crate::browser::page;
 use crate::error::AppError;
 use crate::music::model::{
     LibrarySnapshot, Playlist, Service, SkippedPlaylist, Track, TrackKey, TrackKind,
+    merge_search_tracks,
 };
 
 /// YouTube Music 웹 오리진.
@@ -189,6 +190,7 @@ fn ytmusic_request_js(
     js.push_str(&js_literal(endpoint));
     js.push_str(
         r#" + '?key=' + encodeURIComponent(key) + '&prettyPrint=false';
+  let unfilteredBody = '';
 "#,
     );
     if let Some((query, fallback)) = discover_songs_filter {
@@ -201,7 +203,8 @@ fn ytmusic_request_js(
       headers: headers,
       body: JSON.stringify({{ context: context, query: {} }}),
     }});
-    const preJson = await preResponse.json();
+    unfilteredBody = await preResponse.text();
+    const preJson = JSON.parse(unfilteredBody);
     const chipText = (x) => x && Array.isArray(x.runs)
       ? x.runs.map((r) => r.text || '').join('')
       : (x && x.simpleText ? x.simpleText : '');
@@ -250,16 +253,27 @@ fn ytmusic_request_js(
       body: JSON.stringify(body),
     });
     const text = await response.text();
+    let returnedBody = text;
+    if (unfilteredBody) {
+      try {
+        returnedBody = JSON.stringify({
+          __stk_dual_search: {
+            unfiltered: JSON.parse(unfilteredBody),
+            songs: JSON.parse(text),
+          },
+        });
+      } catch (error) {}
+    }
     return {
       ok: response.ok,
       status: response.status,
-      body: text.slice(0, "#,
+      body: returnedBody.slice(0, "#,
     );
     js.push_str(&MAX_BODY_CHARS.to_string());
     js.push_str(
         r#"),
       error: '',
-      truncated: text.length > "#,
+      truncated: returnedBody.length > "#,
     );
     js.push_str(&MAX_BODY_CHARS.to_string());
     js.push_str(
@@ -355,6 +369,20 @@ pub fn parse_duration_ms(text: &str) -> Option<u64> {
 ///
 /// `videoId` 기준으로 중복을 제거하고 응답 순서를 유지한다.
 pub fn parse_search_response(json: &Value) -> Vec<Track> {
+    // 검색 스크립트는 필터 없는 응답과 노래 필터 응답을 함께 돌려준다. 두 응답을
+    // videoId 기준으로 병합해 한쪽에만 있는 공식 곡도 놓치지 않는다.
+    if let Some(dual) = json.get("__stk_dual_search") {
+        let mut tracks = Vec::new();
+        for part_name in ["unfiltered", "songs"] {
+            if let Some(part) = dual.get(part_name) {
+                let mut part_tracks = Vec::new();
+                let mut seen = HashSet::new();
+                collect_tracks(part, &mut part_tracks, &mut seen);
+                tracks = merge_search_tracks(tracks, part_tracks);
+            }
+        }
+        return tracks;
+    }
     let mut tracks = Vec::new();
     let mut seen = HashSet::new();
     collect_tracks(json, &mut tracks, &mut seen);
@@ -462,7 +490,7 @@ fn parse_card_shelf_track(renderer: &Value) -> Option<Track> {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let synthetic = json!({
+    let mut synthetic = json!({
         "flexColumns": [
             {
                 "musicResponsiveListItemFlexColumnRenderer": {
@@ -476,6 +504,11 @@ fn parse_card_shelf_track(renderer: &Value) -> Option<Track> {
             }
         ]
     });
+    for key in ["onTap", "navigationEndpoint", "overlay"] {
+        if let Some(value) = renderer.get(key) {
+            synthetic[key] = value.clone();
+        }
+    }
     parse_track_renderer(&synthetic)
 }
 
@@ -712,6 +745,12 @@ fn extract_video_id<'a>(renderer: &'a Value, title_runs: &'a [Value]) -> Option<
                 .filter(|id| !id.is_empty())
         })
         .or_else(|| {
+            on_tap_watch_endpoint(renderer)
+                .and_then(|ep| ep.get("videoId"))
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+        })
+        .or_else(|| {
             title_runs.iter().find_map(|run| {
                 watch_endpoint(run.get("navigationEndpoint"))
                     .and_then(|ep| ep.get("videoId"))
@@ -732,6 +771,7 @@ fn extract_music_video_type(renderer: &Value, title_runs: &[Value]) -> Option<St
 
     from_endpoint(watch_endpoint(renderer.get("navigationEndpoint")))
         .or_else(|| from_endpoint(overlay_watch_endpoint(renderer)))
+        .or_else(|| from_endpoint(on_tap_watch_endpoint(renderer)))
         .or_else(|| {
             title_runs
                 .iter()
@@ -793,7 +833,7 @@ fn split_bullet_runs(runs: &[Value]) -> Vec<Vec<Value>> {
 fn is_artist_separator(text: &str) -> bool {
     matches!(
         text.trim().to_ascii_lowercase().as_str(),
-        "&" | "," | "and" | "x" | "feat." | "ft."
+        "&" | "," | "and" | "x" | "feat." | "ft." | "및"
     )
 }
 
@@ -851,6 +891,8 @@ fn is_stats_token(text: &str) -> bool {
         || lower.ends_with(" play")
         || lower.contains("조회수")
         || lower.contains("재생 ")
+        || lower.contains("회 재생")
+        || lower.ends_with("재생")
 }
 
 fn collect_playlists(node: &Value, out: &mut Vec<(String, String)>, seen: &mut HashSet<String>) {

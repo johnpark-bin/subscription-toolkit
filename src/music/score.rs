@@ -71,7 +71,7 @@ pub fn score_candidate(source: &Track, candidate: &Track) -> CandidateScore {
     reasons.push(format!("title {title_sim:.2}"));
 
     if !src.artists.is_empty() && !cand.artists.is_empty() {
-        let artist_sim = artist_match_score(&src.artists, &cand.artists);
+        let artist_sim = artist_match_score(&src.artist_groups, &cand.artist_groups);
         weighted_sum += artist_sim * WEIGHT_ARTIST;
         weight_total += WEIGHT_ARTIST;
         reasons.push(format!("artist {artist_sim:.2}"));
@@ -163,15 +163,24 @@ pub fn duration_score(src_ms: u64, cand_ms: u64) -> f64 {
     }
 }
 
-fn artist_match_score(src: &[String], cand: &[String]) -> f64 {
+fn artist_match_score(src: &[Vec<String>], cand: &[Vec<String>]) -> f64 {
+    if src.is_empty() || cand.is_empty() {
+        return 0.0;
+    }
     let mut matched = 0usize;
-    for s in src {
-        if cand.iter().any(|c| artist_matches(s, c)) {
+    for group in src {
+        if group.iter().any(|s| {
+            cand.iter()
+                .any(|c| c.iter().any(|candidate| artist_matches(s, candidate)))
+        }) {
             matched += 1;
         }
     }
     let ratio = matched as f64 / src.len() as f64;
-    let first_matches = cand.iter().any(|c| artist_matches(&src[0], c));
+    let first_matches = src[0].iter().any(|s| {
+        cand.iter()
+            .any(|c| c.iter().any(|candidate| artist_matches(s, candidate)))
+    });
     if first_matches { ratio.max(0.7) } else { ratio }
 }
 

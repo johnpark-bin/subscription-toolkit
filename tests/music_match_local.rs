@@ -62,6 +62,45 @@ struct LocalizedSearcher {
     queries: Vec<String>,
 }
 
+struct AnyQuerySearcher {
+    result: Track,
+    queries: Vec<String>,
+}
+
+#[async_trait]
+impl TrackSearcher for AnyQuerySearcher {
+    async fn search(
+        &mut self,
+        query: &str,
+    ) -> Result<Vec<Track>, subscription_toolkit::error::AppError> {
+        self.queries.push(query.to_string());
+        Ok(vec![self.result.clone()])
+    }
+}
+
+struct NoisyFirstQuerySearcher {
+    noise: Track,
+    good: Track,
+    queries: Vec<String>,
+}
+
+#[async_trait]
+impl TrackSearcher for NoisyFirstQuerySearcher {
+    async fn search(
+        &mut self,
+        query: &str,
+    ) -> Result<Vec<Track>, subscription_toolkit::error::AppError> {
+        self.queries.push(query.to_string());
+        if query == "wrong first query" {
+            Ok(vec![self.noise.clone()])
+        } else if query.to_lowercase().contains("midnight rain") {
+            Ok(vec![self.good.clone()])
+        } else {
+            Ok(Vec::new())
+        }
+    }
+}
+
 #[async_trait]
 impl TrackSearcher for LocalizedSearcher {
     async fn search(
@@ -143,6 +182,147 @@ async fn query_hints_localize_search_and_scoring_aliases() {
             .pairs
             .iter()
             .any(|p| p.spotify.id() == "spPretty" && p.ytmusic.id() == "ytPretty")
+    );
+}
+
+#[tokio::test]
+async fn query_hints_merge_next_query_when_first_query_returns_noise_only() {
+    let dir = tempfile::tempdir().expect("임시 디렉터리");
+    let paths = Paths::with_root(dir.path());
+    let now = now();
+
+    let source_track = track(Service::Spotify, "spNoise", "Midnight Rain");
+    let source = LibrarySnapshot {
+        service: Service::Spotify,
+        fetched_at: now,
+        likes: vec![source_track],
+        playlists: vec![],
+        unsupported_count: 0,
+        skipped_playlists: vec![],
+    };
+    save_music_snapshot(&paths, &source).expect("원본 스냅샷 저장");
+    let target = LibrarySnapshot {
+        service: Service::YtMusic,
+        fetched_at: now,
+        likes: vec![],
+        playlists: vec![],
+        unsupported_count: 0,
+        skipped_playlists: vec![],
+    };
+    save_music_snapshot(&paths, &target).expect("대상 스냅샷 저장");
+
+    let mut hints = HashMap::new();
+    hints.insert(
+        TrackKey::spotify("spNoise").expect("키"),
+        QueryHint {
+            source: "spotify:spNoise".into(),
+            queries: vec!["wrong first query".into()],
+            titles: vec![],
+            artists: vec![],
+        },
+    );
+    let hints: QueryHintMap = hints;
+    let mut good = track(Service::YtMusic, "ytGood", "Midnight Rain");
+    good.artists = vec!["Dawn Chorus".into()];
+    let mut noise = track(Service::YtMusic, "ytNoise", "Noise");
+    noise.artists = vec!["Other".into()];
+    let mut searcher = NoisyFirstQuerySearcher {
+        noise,
+        good,
+        queries: vec![],
+    };
+    let summary = match_tracks_with_hints(
+        &paths,
+        Service::YtMusic,
+        &mut searcher,
+        None,
+        now,
+        Some(&hints),
+    )
+    .await
+    .expect("매칭");
+
+    assert_eq!(summary.auto_matched, 1);
+    assert_eq!(
+        searcher.queries,
+        vec![
+            "wrong first query".to_string(),
+            "dawn chorus midnight rain".to_string()
+        ],
+        "첫 쿼리 노이즈 뒤 두 번째 쿼리를 실행해 후보를 병합해야 한다"
+    );
+    let pairs = load_pairs(&paths).expect("쌍");
+    assert!(
+        pairs
+            .pairs
+            .iter()
+            .any(|p| p.spotify.id() == "spNoise" && p.ytmusic.id() == "ytGood")
+    );
+}
+
+#[tokio::test]
+async fn query_hint_artist_alias_matches_without_deleting_original_artist() {
+    let dir = tempfile::tempdir().expect("임시 디렉터리");
+    let paths = Paths::with_root(dir.path());
+    let now = now();
+
+    let mut source_track = track(Service::Spotify, "spAlias", "Merry Christmas");
+    source_track.artists = vec!["Ryuichi Sakamoto".into()];
+    let source = LibrarySnapshot {
+        service: Service::Spotify,
+        fetched_at: now,
+        likes: vec![source_track],
+        playlists: vec![],
+        unsupported_count: 0,
+        skipped_playlists: vec![],
+    };
+    save_music_snapshot(&paths, &source).expect("원본 스냅샷 저장");
+    let target = LibrarySnapshot {
+        service: Service::YtMusic,
+        fetched_at: now,
+        likes: vec![],
+        playlists: vec![],
+        unsupported_count: 0,
+        skipped_playlists: vec![],
+    };
+    save_music_snapshot(&paths, &target).expect("대상 스냅샷 저장");
+
+    let mut hints = HashMap::new();
+    hints.insert(
+        TrackKey::spotify("spAlias").expect("키"),
+        QueryHint {
+            source: "spotify:spAlias".into(),
+            queries: vec!["坂本龍一 メリクリ".into()],
+            titles: vec![],
+            artists: vec!["坂本龍一".into()],
+        },
+    );
+    let hints: QueryHintMap = hints;
+    let mut localized = track(Service::YtMusic, "ytAlias", "Merry Christmas");
+    localized.artists = vec!["坂本龍一".into()];
+    let mut searcher = AnyQuerySearcher {
+        result: localized,
+        queries: vec![],
+    };
+    let summary = match_tracks_with_hints(
+        &paths,
+        Service::YtMusic,
+        &mut searcher,
+        None,
+        now,
+        Some(&hints),
+    )
+    .await
+    .expect("매칭");
+
+    assert_eq!(summary.auto_matched, 1);
+    assert_eq!(searcher.queries, vec!["坂本龍一 メリクリ".to_string()]);
+    let pairs = load_pairs(&paths).expect("쌍");
+    assert!(
+        pairs
+            .pairs
+            .iter()
+            .any(|p| p.spotify.id() == "spAlias" && p.ytmusic.id() == "ytAlias")
     );
 }
 

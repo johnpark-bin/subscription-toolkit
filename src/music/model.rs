@@ -1,5 +1,6 @@
 //! 음악 라이브러리 동기화 공통 데이터 모델.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::str::FromStr;
 
@@ -202,6 +203,107 @@ impl Track {
     pub fn is_supported(&self) -> bool {
         !matches!(self.kind, TrackKind::Episode | TrackKind::Local)
     }
+}
+
+fn track_kind_priority(kind: TrackKind) -> u8 {
+    match kind {
+        TrackKind::Song => 4,
+        TrackKind::Video => 3,
+        TrackKind::Episode => 2,
+        TrackKind::Local => 1,
+        TrackKind::Unknown => 0,
+    }
+}
+
+fn track_richness(track: &Track) -> usize {
+    let mut score = 0usize;
+    if !track.title.is_empty() {
+        score += 2;
+    }
+    score += track.artists.len() * 2;
+    if track.album.is_some() {
+        score += 2;
+    }
+    if track.duration_ms.is_some() {
+        score += 2;
+    }
+    if track.isrc.is_some() {
+        score += 1;
+    }
+    if track.added_at.is_some() {
+        score += 1;
+    }
+    if track.play_count.is_some() {
+        score += 1;
+    }
+    score
+}
+
+fn merge_track_metadata(left: Track, right: &Track) -> Track {
+    let right_priority = track_kind_priority(right.kind);
+    let left_priority = track_kind_priority(left.kind);
+    let (mut base, other) = if right_priority > left_priority
+        || (right_priority == left_priority && track_richness(right) > track_richness(&left))
+    {
+        (right.clone(), &left)
+    } else {
+        (left, right)
+    };
+    if base.title.is_empty() {
+        base.title = other.title.clone();
+    }
+    if base.artists.is_empty() {
+        base.artists = other.artists.clone();
+    } else {
+        for artist in &other.artists {
+            if !base.artists.contains(artist) {
+                base.artists.push(artist.clone());
+            }
+        }
+    }
+    if base.album.is_none() {
+        base.album = other.album.clone();
+    }
+    if base.duration_ms.is_none() {
+        base.duration_ms = other.duration_ms;
+    }
+    if base.isrc.is_none() {
+        base.isrc = other.isrc.clone();
+    }
+    if base.added_at.is_none() {
+        base.added_at = other.added_at.clone();
+    }
+    base.play_count = match (base.play_count, other.play_count) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    base
+}
+
+/// 같은 `videoId`(곡 키)의 검색 후보를 하나로 병합한다.
+///
+/// 입력 순서를 유지하고, 중복 키는 `Song` 종류와 더 풍부한 메타데이터를 우선 보존한다.
+pub fn merge_search_tracks(base: Vec<Track>, incoming: Vec<Track>) -> Vec<Track> {
+    let mut tracks = base;
+    let mut index: HashMap<TrackKey, usize> = tracks
+        .iter()
+        .enumerate()
+        .map(|(i, track)| (track.key.clone(), i))
+        .collect();
+    for track in incoming {
+        if let Some(&existing) = index.get(&track.key) {
+            let merged = merge_track_metadata(tracks[existing].clone(), &track);
+            tracks[existing] = merged;
+        } else {
+            let key = track.key.clone();
+            let position = tracks.len();
+            tracks.push(track);
+            index.insert(key, position);
+        }
+    }
+    tracks
 }
 
 /// 스냅샷에 저장되는 플레이리스트.

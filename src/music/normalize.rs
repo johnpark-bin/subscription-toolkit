@@ -63,6 +63,8 @@ pub struct NormalizedTrack {
     pub main_title: String,
     /// 분리·정규화된 아티스트 목록(제목 내 `feat.` 아티스트 포함).
     pub artists: Vec<String>,
+    /// 원본 아티스트별 정규화 별칭 묶음(예: `Ryūichi (坂本龍一)` → `[ryūichi, 坂本龍一]`).
+    pub artist_groups: Vec<Vec<String>>,
     /// 정규화된 앨범명(없으면 `None`).
     pub album: Option<String>,
     /// 제목/수식어에서 뽑은 감점 대상 버전 태그 집합.
@@ -113,16 +115,41 @@ pub fn normalize_track(track: &Track) -> NormalizedTrack {
     let main_title = normalize_text(&clean_title);
 
     // 아티스트 중복 제거(순서 유지). `아이유(IU)` 같은 괄호 별칭은 본명과 별칭을 모두 남긴다.
+    // 같은 본명을 가진 항목은 하나의 별칭 묶음으로 합쳐 비교 시 최댓값을 쓸 수 있게 한다.
     let mut artists = Vec::new();
+    let mut artist_groups: Vec<Vec<String>> = Vec::new();
     for artist in raw_artists {
         let base = normalize_text(&strip_parenthetical_alias(&artist));
-        if !base.is_empty() && !artists.contains(&base) {
-            artists.push(base);
+        let mut group: Vec<String> = Vec::new();
+        if !base.is_empty() {
+            if !artists.contains(&base) {
+                artists.push(base.clone());
+            }
+            group.push(base.clone());
         }
         for alias in extract_parenthetical_aliases(&artist) {
             let norm = normalize_text(&strip_parenthetical_alias(&alias));
-            if !norm.is_empty() && !artists.contains(&norm) {
-                artists.push(norm);
+            if !norm.is_empty() {
+                if !artists.contains(&norm) {
+                    artists.push(norm.clone());
+                }
+                if !group.contains(&norm) {
+                    group.push(norm);
+                }
+            }
+        }
+        if !group.is_empty() {
+            if let Some(existing) = artist_groups
+                .iter_mut()
+                .find(|existing| existing.iter().any(|name| group.contains(name)))
+            {
+                for name in group {
+                    if !existing.contains(&name) {
+                        existing.push(name);
+                    }
+                }
+            } else {
+                artist_groups.push(group);
             }
         }
     }
@@ -139,6 +166,7 @@ pub fn normalize_track(track: &Track) -> NormalizedTrack {
     NormalizedTrack {
         main_title,
         artists,
+        artist_groups,
         album,
         version_tags,
         is_remaster,

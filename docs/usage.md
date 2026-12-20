@@ -149,6 +149,7 @@ stk music pull --from ytmusic --port 9222 --json
 # 3. 후보 검색·점수화 (중단 후 재실행 시 이어서 진행)
 #    대상 스냅샷이 있으면 먼저 그 안에서 자동 확정하고, 쌍이 없거나 애매한 곡만 검색한다.
 stk music match --to ytmusic --port 9222 --limit 20 --json
+# 외부 에이전트가 만든 검색어·별칭 JSON을 함께 쓰려면 --query-hints <파일>을 붙인다.
 
 # 4. 애매한 곡 외부 판정 반영
 stk music review list --to ytmusic --json > review.json
