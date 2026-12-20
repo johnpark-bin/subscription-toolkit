@@ -112,13 +112,10 @@ data/.lock                 동시 실행 방지 잠금
 
 ## 빌드와 설치
 
+루트의 `./build.sh`(Windows `.\build.ps1`)를 쓴다. 명령·옵션·기본값·종료 코드는 [README의 빌드와 설치](../README.md#빌드와-설치)와 `./build.sh --help`에 있다.
+
 ```bash
-scripts/build.sh                        # release 빌드
-scripts/build.sh --check                # fmt/clippy/test 검증 후 빌드
-scripts/build.sh --check --install      # 검증 후 ~/.local/bin/stk 설치
-scripts/build.sh --install /usr/local/bin
-scripts/build.sh --debug                # debug 프로필 빌드
-scripts/build.sh --clean                # target 정리 후 빌드
+./build.sh install --mode release --dir ~/.local/bin
 ```
 
 `--install`은 바이너리를 `0755`로 복사하고 PATH 안내와 스케줄러(launchd/cron)에 넣을 절대 경로를 출력한다.
