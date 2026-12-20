@@ -73,17 +73,26 @@ Spotify와 YouTube Music 사이에서 좋아요 곡과 플레이리스트를 양
 | A7 | 저장 데이터 보관은 9장 정책을 따른다(확정 쌍은 ID만 장기 보관). | 보관 정책 재설계 |
 | A8 | Spotify 쓰기에는 일일 쿼터 장부를 두지 않고 `429`의 `Retry-After`만 따른다. | 페이싱 추가 |
 
-### 구현 전에 확인할 외부 사실 (작업 T0)
+### T0 외부 사실 확인 결과 (2026-12-20, 공식 문서·2차 자료 기반)
 
-이 문서를 쓴 세션은 외부 문서를 조회하지 않았다. 아래는 기억에 근거한 서술이므로, 구현 전에 공식 문서와 실제 세션으로 확인하고 결과를 이 절과 `docs/services/spotify.md`(신규)에 기록한다. 확인 결과가 D1~D5나 범위를 바꾸면 구현을 멈추고 사용자에게 묻는다.
+실제 Spotify 개발자 앱·내보내기 파일·로그인된 Chrome(`127.0.0.1:9222` 미응답)은 이 세션에 없어 문서 기준으로 먼저 확정하고, 실측이 필요한 항목은 아래 13장에 남겼다. 상세와 출처는 [docs/services/spotify.md](../services/spotify.md)에 기록했다.
 
-- Spotify 개발자 앱 등록 조건(개발 모드의 Premium 요구, 사용자 수 제한), 루프백 리다이렉트 URI 규칙(`http://127.0.0.1:<포트>` 동적 포트 허용 여부), PKCE 절차.
-- Spotify Web API의 현재 엔드포인트 이름·페이지 크기·스코프: 저장한 곡 조회/저장, 내 플레이리스트 목록, 플레이리스트 항목 조회/추가, 플레이리스트 생성, 검색(`isrc:`·`track:`·`artist:` 필터), `429`/`Retry-After`.
-- Spotify가 소유한 알고리즘·에디토리얼 플레이리스트의 API 조회 가능 여부(불가하면 건너뛰고 사유를 남긴다).
-- Spotify Developer Terms/Policy가 다른 서비스로의 콘텐츠 이전과 데이터 보관에 두는 제한. 개인 계정·본인 앱 사용 기준으로 판단하고 위험을 `docs/services/spotify.md`에 적는다.
-- Spotify 계정 데이터 내보내기의 실제 파일 이름과 구조(`YourLibrary.json`, `Playlist*.json` 등)와 곡 URI 포함 여부.
-- `music.youtube.com` 내부 엔드포인트의 요청·응답 구조: 검색(곡/영상 구분, 아티스트·앨범·길이), 좋아요 곡 목록, 플레이리스트 목록과 항목. 기존 `src/browser/page.rs`의 `ytcfg` 방식이 그대로 쓰이는지.
-- A3(API로 쓴 좋아요·플레이리스트가 YouTube Music에 보이는지).
+- **Spotify 개발자 앱·OAuth**: 개발 모드 앱 소유자는 **활성 Spotify Premium 구독** 필수, 허용 사용자는 소유자 포함 **최대 5명**. 리다이렉트 URI에 `localhost`는 금지되며 `http://127.0.0.1:<포트>/callback`을 쓴다(PKCE는 경로 일치 시 동적 포트 허용으로 문서화됨).
+- **Spotify Web API (2026년 2월 변경 반영)**:
+  - 좋아요 읽기: `GET /v1/me/tracks`(`limit` 최대 50, `user-library-read`).
+  - 좋아요 저장: **`PUT /v1/me/library?uris=...`**(쿼리 파라미터, 최대 **40개**, `204 No Content`, `user-library-modify`). 구 `PUT /v1/me/tracks` 대체.
+  - 플레이리스트 목록: `GET /v1/me/playlists`(`playlist-read-private`, `playlist-read-collaborative`). 요약의 항목 필드는 `items`(구 `tracks`와 호환 파싱).
+  - 플레이리스트 생성: **`POST /v1/me/playlists`**(`playlist-modify-private`). 구 `POST /v1/users/{user_id}/playlists` 제거.
+  - 플레이리스트 항목 읽기: **`GET /v1/playlists/{id}/items`**(`limit` 최대 50). 항목 내부 곡 필드는 `item`(구 `track`과 호환 파싱). 구 `/tracks` 경로는 개발 모드에서 `403`.
+  - 플레이리스트 항목 추가: **`POST /v1/playlists/{id}/items`**(JSON `uris`, 최대 100개, `playlist-modify-private`).
+  - 검색: `GET /v1/search?q=...&type=track&limit=10`(개발 모드 최대 **`limit=10`**, `isrc:`·`track:`·`artist:` 필터 지원).
+  - 에디토리얼·알고리즘 플레이리스트(`Discover Weekly`, `Today's Top Hits` 등)는 개발 모드 앱에서 `404` 반환(2024년 11월 변경) → 해당 플레이리스트만 건너뛰고 사유를 남긴다.
+  - `429`는 `Retry-After` 헤더를 따른다.
+- **Spotify Developer Terms/Policy**: 다른 서비스로의 데이터 이전은 원칙적으로 금지되나 사용자 주도 본인 데이터/플레이리스트 메타데이터 이전 예외가 있다. AI/ML 학습 금지, 최소 보관·삭제 제공(`stk purge`) 필요.
+- **Spotify 계정 데이터 내보내기 구조(2차 자료 기준)**: `YourLibrary.json`(`tracks[]`: `artist`, `album`, `track`, `uri`), `Playlist*.json`(`playlists[]`: `name`, `lastModifiedDate`, `description`, `items[]`: `track.{trackName,artistName,albumName,trackUri}`, `episode`, `audiobook`, `localTrack`, `addedDate`). `duration_ms`·`isrc` 없음.
+- **`music.youtube.com` 내부 엔드포인트(2차 자료 기준)**: 기존 `src/browser/page.rs`와 같은 `window.ytcfg` + `SAPISIDHASH` 방식을 `origin: https://music.youtube.com`, `clientName: WEB_REMIX`로 쓸 수 있다. `browseId`: `FEmusic_liked_videos`(좋아요 곡), `FEmusic_liked_playlists`(플레이리스트). 검색: `POST /youtubei/v1/search` (`params` 필터와 정확한 응답 필드는 실세션 확인 필요).
+- **A3(API 쓰기가 YouTube Music에 보임)**: 문서상 YouTube Music은 동일 YouTube 계정의 `videoId`·좋아요(`videos.rate`)·비공개 플레이리스트를 공유한다. 단, 실계정 확인은 아직 미실행이므로 T11 소량 쓰기 전 사용자와 확인한다(O2).
+- **D1~D5 영향**: 확정 사항·범위 변경 없음. 구현 진행 가능.
 
 ## 4. 용어
 
@@ -312,8 +321,8 @@ data/journal.jsonl, data/quota.json  기존 파일 공유
 
 | # | 쟁점 | 현재 처리 | 결정 주체 |
 | --- | --- | --- | --- |
-| O1 | 3장 "구현 전에 확인할 외부 사실" 전부 | 작업 T0에서 확인. 결과에 따라 가정 수정 | 실행 세션(범위가 바뀌면 사용자) |
-| O2 | A3가 거짓일 때 YouTube Music 쓰기 경로 | T0에서 판별. 거짓이면 중단하고 사용자 확인 | 사용자 |
+| O1 | 실세션·실제 파일 확인(Spotify 앱 등록/응답 필드 `item` vs `track`, 실제 내보내기 JSON, `music.youtube.com` 검색 `params` 및 응답 구조) | T0에서 문서 기반 확인 완료. 실세션·실파일 확인은 T5·T11로 이관 | 실행 세션(실계정 제공 시) |
+| O2 | A3가 실제 계정에서도 참인지(문서상 참) | T11 실제 계정 소량 쓰기 전 확인. 거짓이면 중단하고 사용자 확인 | 사용자 |
 | O3 | 자동 확정 임계값(0.85/0.05/0.50)의 적정성 | 골든 픽스처와 실제 라이브러리 소량 실행으로 보정 | 실행 세션 |
 | O4 | 팔로우한 타인 플레이리스트를 기본 포함할지(A5) | 기본 포함, `--playlist`로 선택 | 사용자(이견 있으면) |
 | O5 | 확정 쌍의 장기 보관이 YouTube·Spotify 정책에 맞는지(A7) | ID와 판정 정보만 보관 | T0 확인 후 실행 세션 |
