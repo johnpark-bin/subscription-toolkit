@@ -93,6 +93,7 @@
 | [docs/services/spotify.md](docs/services/spotify.md) | Spotify 전처리·한도·인증·오류·약관 위험 |
 | [docs/youtube-migration-requirements.md](docs/youtube-migration-requirements.md) | 이전 가능/불가능 범위, 쿼터 계산, 보관 정책, 오류 |
 | [docs/specs/music-sync.md](docs/specs/music-sync.md) | Spotify ↔ YouTube Music 음악 라이브러리 동기화 스펙 |
+| [docs/music-sync-lessons.md](docs/music-sync-lessons.md) | 음악 동기화 작업 기록, 장애 원인, 재사용 진단 체크리스트 |
 | [docs/automation.md](docs/automation.md) | cron/launchd 무인 반복 실행과 안전장치 |
 | [docs/git-workflow.md](docs/git-workflow.md) | 브랜치·커밋·병합 절차와 병합 후 정리 |
 | [AGENTS.md](AGENTS.md) | 저장소 운영 규칙(지침 정본, 커밋·병합 금지 사항, 버전, 테스트, 보안) |
