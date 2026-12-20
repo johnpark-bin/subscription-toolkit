@@ -9,6 +9,7 @@ pub mod plan;
 pub mod push_spotify;
 pub mod push_ytmusic;
 pub mod score;
+pub mod status;
 pub mod store;
 pub mod workflow;
 
@@ -31,6 +32,7 @@ pub use score::{
     CandidateScore, ScoredCandidate, WEIGHT_ALBUM, WEIGHT_ARTIST, WEIGHT_DURATION, WEIGHT_TITLE,
     score_candidate, score_candidates,
 };
+pub use status::{DirectionStatus, MusicStatusReport, build_music_status};
 pub use store::{
     DecidedBy, MUSIC_RETENTION_DAYS, MUSIC_SCHEMA_VERSION, PairEntry, PairsStore, RejectedEntry,
     ReviewItem, ReviewState, ReviewStore, is_expired, load_music_snapshot, load_pairs, load_review,

@@ -1852,15 +1852,18 @@ fn purge_command(paths: &Paths, tokens: bool, yes: bool) -> Result<i32, AppError
         paths.quota(),
     ];
     let existing: Vec<PathBuf> = files.into_iter().filter(|path| path.exists()).collect();
+    let music_dir = paths.music_dir();
+    let has_music_dir = music_dir.exists();
 
-    if existing.is_empty() && !tokens {
+    if existing.is_empty() && !has_music_dir && !tokens {
         println!("삭제할 API 데이터가 없습니다.");
         return Ok(0);
     }
 
+    let total_targets = existing.len() + usize::from(has_music_dir);
     let prompt = format!(
-        "다음 {}개 파일을 삭제합니다{}. 이 작업은 되돌릴 수 없습니다.",
-        existing.len(),
+        "다음 {}개 항목을 삭제합니다{}. 이 작업은 되돌릴 수 없습니다.",
+        total_targets,
         if tokens { " (토큰 포함)" } else { "" }
     );
     if !confirm(&prompt, yes)? {
@@ -1875,6 +1878,21 @@ fn purge_command(paths: &Paths, tokens: bool, yes: bool) -> Result<i32, AppError
                 err,
             )
         })?;
+    }
+    if has_music_dir {
+        match std::fs::remove_dir_all(&music_dir) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(AppError::io(
+                    format!(
+                        "음악 데이터 디렉터리를 삭제할 수 없습니다: {}",
+                        music_dir.display()
+                    ),
+                    err,
+                ));
+            }
+        }
     }
     if tokens {
         let tokens_dir = paths.tokens_dir();
@@ -1893,12 +1911,15 @@ fn purge_command(paths: &Paths, tokens: bool, yes: bool) -> Result<i32, AppError
         }
     }
 
-    if existing.is_empty() {
+    if existing.is_empty() && !has_music_dir {
         println!("삭제한 API 데이터가 없습니다.");
     } else {
         println!("삭제한 파일:");
         for path in &existing {
             println!("- {}", path.display());
+        }
+        if has_music_dir {
+            println!("- {}", music_dir.display());
         }
     }
     if tokens {
@@ -2050,6 +2071,13 @@ pub enum MusicCommand {
         #[arg(long)]
         yes: bool,
         /// 결과를 JSON으로 출력합니다.
+        #[arg(long)]
+        json: bool,
+    },
+    /// 방향별 매칭·검토·남은 쓰기 상태를 조회합니다.
+    #[command(help_template = "{about-with-newline}\n사용법: {usage}\n\n옵션:\n{options}")]
+    Status {
+        /// JSON으로 출력합니다.
         #[arg(long)]
         json: bool,
     },
@@ -2495,6 +2523,34 @@ async fn music_command(
             } else {
                 Ok(0)
             }
+        }
+        MusicCommand::Status { json } => {
+            let report = crate::music::build_music_status(paths, now)?;
+            if json {
+                let text = serde_json::to_string_pretty(&report)
+                    .map_err(|err| AppError::json("status 직렬화 실패", err))?;
+                println!("{text}");
+            } else {
+                println!("확정 곡 쌍(양방향 공유): {}개", report.total_pairs);
+                for d in [&report.to_ytmusic, &report.to_spotify] {
+                    if !d.has_snapshot {
+                        println!("- → {}: 스냅샷 없음", d.to);
+                    } else {
+                        println!(
+                            "- → {}: 전체 {}, 쌍 {}, 검토 {}, 없음 {}, 거절 {}, 미검색 {}, 남은 쓰기 {}",
+                            d.to,
+                            d.total,
+                            d.paired,
+                            d.review,
+                            d.unmatched,
+                            d.rejected,
+                            d.unsearched,
+                            d.remaining_writes
+                        );
+                    }
+                }
+            }
+            Ok(0)
         }
     }
 }
