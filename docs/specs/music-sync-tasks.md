@@ -40,7 +40,7 @@
 | T5 | 브라우저 YouTube Music 읽기·검색 | T0, T1 | 완료 |
 | T6 | 저장소(스냅샷·쌍·검토)와 `pull`·`match`·`review` 명령 | T1, T3, T4, T5 | 완료 |
 | T7 | `plan`·`push --to ytmusic`(YouTube API, journal·쿼터) | T6 | 완료 |
-| T8 | `plan`·`push --to spotify` | T6 | 대기 |
+| T8 | `plan`·`push --to spotify` | T6 | 완료 |
 | T9 | `status`, 보관 정리, `purge` 확장 | T7, T8 | 대기 |
 | T10 | 사용자 문서, 에이전트용 실행 순서, 버전 올림 | T9 | 대기 |
 | T11 | 통합 회귀와 실제 계정 소량 확인 | T10 | 대기 |
@@ -105,7 +105,7 @@
 
 - 할 일: 확정 쌍과 Spotify 현재 상태로 액션을 계산하고 Spotify API로 쓴다.
 - 완료 조건: 수용 기준 8, 10, 11. 배치 추가 한도와 부분 실패 시 journal 기록을 테스트한다.
-- 검증 근거: (완료 시 기록)
+- 검증 근거: `./build.sh test --platform macos --type lint` 통과, `tests/music_push_spotify.rs` 2건 통과(좋아요 40개·항목 100개 배치 분할·재실행 0건·`DELETE` 0건, 2번째 배치 500 실패 시 1번째 배치만 성공 기록·2번째 배치 재시도 가능).
 - 남은 쟁점: 없음.
 
 ### T9. `status`, 보관 정리, `purge` 확장
@@ -136,6 +136,6 @@
 - 기준선(변경 전 `./build.sh test --platform macos` 결과): 통과 — `lint`, `unit` 69, `integration` 110(`auth` 8, `browser_cdp` 22, `build_entry` 9, `cli` 19, `executor` 6, `history` 13, `http_contract` 14, `likes` 4, `playlists` 5, `reconcile_api` 4, `subscriptions` 6), `doc` 0(실패 0). Linux/Windows는 현재 호스트에서 미실행.
 - 진행 중인 작업과 브랜치: 없음
 - 병합되지 않은 브랜치·worktree: 없음
-- 다음에 할 일: T8 (`plan`·`push --to spotify`)
+- 다음에 할 일: T9 (`status`, 30일 보관 정리, `purge` 확장)
 - 사용자 확인 대기: 없음
 - 미실행 검증과 사유: 로그인된 Chrome(`127.0.0.1:9222`)과 Spotify 개발자 앱·내보내기 실파일 미제공으로 T0 실세션 확인 미실행(스펙 13장 O1·O2 이관).
